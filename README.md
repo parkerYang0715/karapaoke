@@ -1,0 +1,62 @@
+# Karaoke Player
+
+A desktop karaoke system that uses YouTube as the video source. Search for karaoke/KTV versions of songs in any language, queue them up, and play them back with full video and lyrics on screen.
+
+## Prerequisites
+
+1. **Python 3.10+** (64-bit recommended) — https://www.python.org/downloads/
+2. **VLC Media Player (64-bit)** — https://www.videolan.org/vlc/
+   - Make sure VLC architecture matches your Python (both 64-bit or both 32-bit).
+
+## Setup
+
+```bash
+cd karaoke
+pip install -r requirements.txt
+```
+
+## Usage
+
+```bash
+py -3.11 karaoke.py
+```
+
+1. Type a song name in the search box and press **Enter** (or click **Search**).
+2. The app automatically appends "karaoke" to your search to find karaoke versions.
+3. Double-click a search result (or select it and click **Add to Queue**) to add it to your queue.
+4. The first song added will start playing automatically.
+5. Add more songs at any time — they'll play in order after the current song finishes.
+
+## Controls
+
+| Action | Button | Keyboard |
+|---|---|---|
+| Search | Click Search | **Enter** (in search box) |
+| Pause / Resume | Click Pause | **Space** |
+| Skip to next | Click Skip | **N** |
+| Favorite current song | Click ★ Fav | **F** |
+| Queue management | Remove / ▲ Up / ▼ Down buttons | — |
+
+## History & Favorites
+
+- **History** tab — automatically records every song you play (up to 100 most recent). Double-click or click "Add to Queue" to replay. Click "★ Favorite" to save it.
+- **★ Favorites** tab — your saved songs, persisted across sessions. Click "Add to Queue" to play, "Remove" to unfavorite.
+- Data is stored in `karaoke_data.json` in the same folder. Delete this file to reset history and favorites.
+
+## File Structure
+
+```
+karaoke/
+├── karaoke.py          # V1.0 — main application
+├── karaoke_v0.py       # V0 — original version (backup)
+├── karaoke_data.json   # Auto-created — history & favorites
+├── requirements.txt    # yt-dlp, python-vlc
+└── README.md           # This file
+```
+
+## Troubleshooting
+
+- **"VLC not found"** — Make sure VLC 64-bit is installed. Restart the app after installing.
+- **No video / black screen** — Check your internet connection. Try a different search query.
+- **Audio but no video** — Update VLC to the latest version.
+- **No audio** — Make sure VLC architecture matches Python (both 64-bit or both 32-bit).
