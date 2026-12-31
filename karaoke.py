@@ -39,18 +39,25 @@ class KaraokeApp:
         self.is_playing = False
         self.current_song: dict | None = None
         self.mode = "bg"  # bg | song | gap
-        self.ever_ordered = False
-        self.bg_turn = "playlist"  # alternates playlist <-> single
-        self.bg_current: dict | None = None
-        self.playlist_cache: list[dict] = []
+        self._song_ordered = False
         self.gap_preload: dict | None = None
         self.gap_timer = None
-        self.song_retries = 0
-        # Transition/BGM state (design): only one player audible.
+        # Transition/BGM state: only one player audible at a time.
         self.transition_active = False
         self.gap_playing = False
-        self.bgm_active = True
-        self._bgm_saved_ms = 0
+        self.bgm_active = False
+        self._bgm_wanted = True
+        self._bgm_list: list[dict] = []
+        self._bgm_bag: list[dict] = []
+        self._bgm_track: dict | None = None
+        self._bgm_upcoming: dict | None = None
+        self._bgm_loaded = False
+        self._bgm_saved = None  # (url, pos_s) for exact-spot resume
+        self._bgm_token = 0
+        self._bgm_failures = 0
+        self._bgm_title = ""
+        self._bgm_overlay_text = None
+        self._stream_cache: dict = {}
         self._gap_health_timer = None
         self.fullscreen = False
 
@@ -61,22 +68,26 @@ class KaraokeApp:
 
         # VLC: ONE shared instance, three media players (song/bg/gap).
         # Separate instances each opened their own video window.
-        self.vlc_instance = vlc.Instance(*cfg.VLC_OPTIONS)
+        self.vlc_instance = vlc.Instance(*cfg.VLC_ARGS)
         self.player = self.vlc_instance.media_player_new()
-        self.bg_player = self.vlc_instance.media_player_new()
-        self.bg_instance = self.vlc_instance
+        self.bgm_player = self.vlc_instance.media_player_new()
+        self.bg_player = self.bgm_player  # alias
         # Gap clip: own VLC instance starting at volume 0 (own audio
         # output), so a preloaded clip can never be heard before the
         # transition actually starts it at slider volume.
-        self.gap_instance = vlc.Instance(*cfg.VLC_OPTIONS, "--volume=0")
+        self.gap_instance = vlc.Instance(*cfg.VLC_ARGS, "--volume=0")
         self.gap_player = self.gap_instance.media_player_new()
 
         self.player.event_manager().event_attach(
             vlc.EventType.MediaPlayerEndReached, self._on_song_end)
         self.player.event_manager().event_attach(
             vlc.EventType.MediaPlayerEncounteredError, self._on_song_error)
-        self.bg_player.event_manager().event_attach(
-            vlc.EventType.MediaPlayerEndReached, self._on_bg_end)
+        self.bgm_player.event_manager().event_attach(
+            vlc.EventType.MediaPlayerEndReached,
+            lambda e: self._ui(self._on_bgm_end))
+        self.bgm_player.event_manager().event_attach(
+            vlc.EventType.MediaPlayerEncounteredError,
+            lambda e: self._ui(self._on_bgm_error_event))
         self.gap_player.event_manager().event_attach(
             vlc.EventType.MediaPlayerEncounteredError, self._on_gap_error)
 
@@ -87,8 +98,8 @@ class KaraokeApp:
         self.root.update_idletasks()
         self.root.update()
         self._bind_surfaces()
-        self._set_caption(cfg.CAPTION_BEFORE_FIRST)
-        self.root.after(500, self._start_background)
+        self._set_caption(cfg.START_MESSAGE)
+        self.root.after(500, self._load_bgm_list)
         # NOTE: no gap-clip preload at startup — only BGM may be audible
         # until a song is ordered. Gap clips prepare while a song plays.
 
@@ -296,9 +307,9 @@ class KaraokeApp:
         )
         self.idle_label.place(relx=0.5, rely=0.5, anchor=tk.CENTER)
         self.caption_label = tk.Label(
-            self.video_frame, text="", font=("Segoe UI", cfg.CAPTION_FONT_SIZE, "bold"),
+            self.video_frame, text="", font=("Segoe UI", 20, "bold"),
             bg="black", fg="yellow")
-        self.caption_label.place(relx=0.5, rely=cfg.CAPTION_RELY, anchor=tk.CENTER)
+        self.caption_label.place(relx=0.5, rely=0.92, anchor=tk.CENTER)
 
         # Controls bar
         controls = ttk.Frame(parent)
@@ -384,12 +395,12 @@ class KaraokeApp:
 
     def _surface_for(self, player):
         return {id(self.player): self.song_surface,
-                id(self.bg_player): self.bgm_surface,
+                id(self.bgm_player): self.bgm_surface,
                 id(self.gap_player): self.gap_surface}[id(player)]
 
     def _bind_surfaces(self):
         self.root.update_idletasks()
-        for player in (self.player, self.bg_player, self.gap_player):
+        for player in (self.player, self.bgm_player, self.gap_player):
             player.set_hwnd(self._surface_for(player).winfo_id())
 
     def _raise_surface(self, player):
@@ -473,16 +484,16 @@ class KaraokeApp:
     def _enqueue(self, song: dict):
         song = dict(song)
         song["title"] = clean_title(song.get("title", "Unknown"))
-        self.ever_ordered = True
+        self._song_ordered = True
         self.queue.append(song)
         self._refresh_queue_view()
-        self.status_var.set(f"Added: {song['title']}")
+        self._status(f"Added: {song['title']}")
         if self.mode == "bg":
-            # Queued song only pauses background music (exact spot kept).
-            self._pause_background()
+            # BGM keeps playing while the song loads; _start_vlc_playback
+            # suspends it exactly where it is.
             self._play_next()
         elif self.mode == "gap" and self.queue:
-            self._set_caption(f"{cfg.CAPTION_NEXT_PREFIX}{self.queue[0]['title']}")
+            self._set_bgm_overlay(f"{cfg.NEXT_SONG_PREFIX}{self.queue[0]['title']}")
 
     def _remove_from_queue(self):
         sel = self.queue_tree.selection()
@@ -563,36 +574,97 @@ class KaraokeApp:
         self._remove_from_favorites_by_url(removed.get("url", ""))
         self.status_var.set(f"Removed from favorites: {removed['title']}")
 
-    # ── Stream extraction (fresh link every play, H.264 preferred) ─────
+    # ── UI thread marshalling / status / captions ─────────────────────
 
-    def _extract_stream(self, url: str, on_ok, on_err):
-        """Re-extract a fresh stream URL each time; never cache URLs."""
+    def _ui(self, fn, *args):
+        """Run fn on the UI thread (safe from worker/VLC threads)."""
+        self.root.after(0, lambda: fn(*args))
+
+    def _status(self, msg: str):
+        self.status_var.set(msg)
+
+    def _show_message(self, text: str, top: bool = False):
+        self._set_caption(text)
+
+    def _set_bgm_overlay(self, text):
+        self._bgm_overlay_text = text
+        if text:
+            self._set_caption(text)
+
+    def _show_over_bgm(self, text: str):
+        self.bgm_surface.tkraise()
+        self._set_caption(text)
+
+    def _show_song_video(self):
+        self.song_surface.tkraise()
+        self.caption_label.lift()
+
+    def _show_bgm_video(self):
+        self.bgm_surface.tkraise()
+        self.caption_label.lift()
+
+    def _idle_caption(self) -> str:
+        return cfg.NO_SONG_MESSAGE if self._song_ordered else cfg.START_MESSAGE
+
+    # ── Stream cache ────────────────────────────────────────────────────
+    # Fetched play links are reused for STREAM_CACHE_TTL_S; a 403 /
+    # playback failure forgets the link so the retry fetches a fresh one.
+
+    def _get_stream(self, url: str):
+        """(video_url, audio_url, title), cached for STREAM_CACHE_TTL_S."""
+        import time
+        hit = self._stream_cache.get(url)
+        if hit and time.time() - hit[0] < cfg.STREAM_CACHE_TTL_S:
+            return hit[1]
+        video_url, audio_url, info = ktv_media.extract_stream(url)
+        result = (video_url, audio_url, info.get("title", "Unknown"))
+        self._stream_cache[url] = (time.time(), result)
+        return result
+
+    def _forget_stream(self, url: str):
+        self._stream_cache.pop(url, None)
+
+    def _prefetch(self, url: str):
+        if url in self._stream_cache:
+            return
         def work():
             try:
-                video_url, audio_url, info = ktv_media.extract_stream(url)
-                self.root.after(0, lambda: on_ok(video_url, audio_url, info))
-            except Exception as exc:
-                self.root.after(0, lambda: on_err(str(exc)))
+                self._get_stream(url)
+            except Exception:
+                pass
         threading.Thread(target=work, daemon=True).start()
 
-    def _play_on(self, player, instance, video_url, audio_url=None, start_ms=None):
+    def _extract_stream(self, url: str, on_ok, on_err):
+        def work():
+            try:
+                video_url, audio_url, title = self._get_stream(url)
+                self._ui(on_ok, video_url, audio_url, title)
+            except Exception as exc:
+                self._ui(on_err, str(exc))
+        threading.Thread(target=work, daemon=True).start()
+
+    def _load_media(self, player, surface, video_url, audio_url=None,
+                    start=None, end=None):
+        instance = self.gap_instance if player is self.gap_player else self.vlc_instance
         media = instance.media_new(video_url)
-        media.add_option(f":network-caching={cfg.BUFFER_SECONDS * 1000}")
+        media.add_option(f":network-caching={cfg.NETWORK_CACHING_MS}")
         media.add_option(f":http-user-agent={cfg.VLC_USER_AGENT}")
         if audio_url:
             media.add_option(f":input-slave={audio_url}")
-        if start_ms:
-            media.add_option(f":start-time={start_ms / 1000:.1f}")
+        if start:
+            media.add_option(f":start-time={start:.1f}")
+        if end:
+            media.add_option(f":stop-time={end:.1f}")
         self.root.update_idletasks()
-        player.set_hwnd(self._surface_for(player).winfo_id())
-        self._raise_surface(player)
+        player.set_hwnd(surface.winfo_id())
+        surface.tkraise()
+        self.caption_label.lift()
         player.set_media(media)
         player.play()
-        # Volume/mute set before playback starts are silently dropped
-        # (no audio output yet) — set after play() and re-assert shortly.
+        # Volume/mute set before play() are dropped (no audio output yet).
         self._assert_audio(player)
         self.root.after(600, lambda: self._assert_audio(player))
-        self.root.after(300, lambda: player.set_hwnd(self._surface_for(player).winfo_id()))
+        self.root.after(300, lambda: player.set_hwnd(surface.winfo_id()))
 
     def _assert_audio(self, player):
         if player is self.gap_player and self.mode != "gap":
@@ -601,148 +673,341 @@ class KaraokeApp:
         player.audio_set_volume(self.volume_var.get())
 
     # ── Background music ────────────────────────────────────────────────
-    # Alternates turns: one random song from cfg.BGM_LIST_URL, then one
-    # random "single" from favorites+history (falls back to the playlist
-    # when that pool is empty), and so on.
+    # Songs of the BGM_LIST_URL playlist (L1, L2, ...) in shuffle-bag
+    # random order, alternating with random "singles" (BGM_SINGLES or
+    # favorites+history) integrated into the same bag pool. BGM is
+    # never stopped for a song, only paused (_bgm_suspend), so it
+    # resumes exactly where it was.
 
-    def _start_background(self):
-        if self.mode != "bg":
-            return
-        turn, self.bg_turn = self.bg_turn, ("single" if self.bg_turn == "playlist" else "playlist")
-        if turn == "single":
-            pool, seen = [], set()
-            for url in cfg.BGM_SINGLES:
-                pool.append({"title": "背景音樂", "url": url})
-                seen.add(url)
-            for e in self.favorites + self.history:
-                if e.get("url") and e["url"] not in seen:
-                    seen.add(e["url"]); pool.append(e)
-            if pool:
-                self._play_background(random.choice(pool))
-                return
-        self._play_background_from_playlist()
-
-    def _play_background_from_playlist(self):
-        def pick(entries):
-            if entries and self.mode == "bg":
-                self._play_background(random.choice(entries))
-        if self.playlist_cache:
-            pick(self.playlist_cache); return
+    def _load_bgm_list(self):
+        """Fetch the playlist (L1, L2, ...) in background; retried."""
         def work():
             try:
-                entries = ktv_media.playlist_tracks(cfg.BGM_LIST_URL)
-                self.playlist_cache = entries
-                self.root.after(0, lambda: pick(entries))
+                tracks = ktv_media.playlist_tracks(cfg.BGM_LIST_URL,
+                                                   cfg.BGM_LIST_LIMIT)
+                self._ui(self._set_bgm_list, tracks)
             except Exception as exc:
-                self.root.after(0, lambda: self.status_var.set(f"Background playlist error: {exc}"))
+                self._ui(self._bgm_list_failed, str(exc))
         threading.Thread(target=work, daemon=True).start()
 
-    def _play_background(self, song: dict):
-        if self.mode != "bg":
+    def _bgm_list_failed(self, msg: str):
+        self._status(f"Could not load the background playlist (retrying): {msg}")
+        self.root.after(cfg.BGM_LIST_RETRY_MS, self._load_bgm_list)
+
+    def _set_bgm_list(self, tracks: list[dict]):
+        if not tracks:
+            self._bgm_list_failed("the playlist is empty")
             return
-        self.bg_current = song
-        self.now_playing_var.set(f"🎵 背景音樂: {song['title']}")
-        self._set_caption(cfg.CAPTION_BEFORE_FIRST if not self.ever_ordered else cfg.CAPTION_QUEUE_EMPTY)
-        self._extract_stream(
-            song["url"],
-            lambda v, a, info: self.mode == "bg" and self._play_on(self.bg_player, self.bg_instance, v, a),
-            lambda msg: self.root.after(1000, self._start_background))
+        # Integrate singles into the bag pool (alternation preserved:
+        # singles are labelled S1, S2... and interleaved by the bag).
+        pool, seen = list(tracks), {t["url"] for t in tracks}
+        singles = [{"title": "背景音樂", "url": u} for u in cfg.BGM_SINGLES]
+        singles += [e for e in self.favorites + self.history if e.get("url")]
+        n = 0
+        for e in singles:
+            if e["url"] not in seen:
+                seen.add(e["url"]); n += 1
+                pool.append({**e, "label": f"S{n}"})
+        self._bgm_list = pool
+        self._bgm_bag = []
+        if self._bgm_wanted:
+            self._bgm_resume()
+
+    def _pick_bgm(self) -> dict:
+        """Next background song: random order, every song once before
+        any repeats, never twice in a row."""
+        if not self._bgm_bag:
+            self._bgm_bag = random.sample(self._bgm_list, len(self._bgm_list))
+            last = self._bgm_track
+            if len(self._bgm_bag) > 1 and last and \
+                    self._bgm_bag[-1]["url"] == last["url"]:
+                self._bgm_bag[0], self._bgm_bag[-1] = \
+                    self._bgm_bag[-1], self._bgm_bag[0]
+        return dict(self._bgm_bag.pop())
+
+    def _current_bgm(self) -> dict:
+        if self._bgm_track is None:
+            self._bgm_track = self._pick_bgm()
+            self._bgm_upcoming = self._pick_bgm()
+            self._prefetch(self._bgm_upcoming["url"])
+        return self._bgm_track
+
+    def _advance_bgm(self):
+        self._current_bgm()
+        self._bgm_track = self._bgm_upcoming or self._pick_bgm()
+        self._bgm_upcoming = self._pick_bgm()
+        self._prefetch(self._bgm_upcoming["url"])
+
+    def _bgm_in_foreground(self) -> bool:
+        """BGM owns the screen: no queued song loading/playing and no
+        transition message."""
+        return self.bgm_active and self.current_song is None \
+            and not self._transition_active()
+
+    def _transition_active(self) -> bool:
+        return self.transition_active
+
+    def _bgm_resume(self):
+        """Make background music audible, continuing exactly where paused."""
+        if self.bgm_active:
+            return
+        if not self._bgm_list:
+            self._bgm_wanted = True  # starts when playlist arrives
+            return
+        self._bgm_wanted = False
+        self.bgm_active = True
+        self._bgm_failures = 0
+        state = self.bgm_player.get_state()
+        if self._bgm_loaded and state in (vlc.State.Paused, vlc.State.Playing,
+                                          vlc.State.Buffering, vlc.State.Opening):
+            pos = self.bgm_player.get_time()
+            self.bgm_player.set_pause(0)
+            self._assert_audio(self.bgm_player)
+            token = self._bgm_token
+            self.root.after(4000, lambda: self._bgm_check_alive(token, pos))
+            if self._bgm_in_foreground():
+                self._show_bgm_foreground()
+            return
+        # Nothing usable loaded: (re)load, from saved position if any.
+        self._bgm_loaded = False
+        start = None
+        track = self._current_bgm()
+        if self._bgm_saved and self._bgm_saved[0] == track["url"]:
+            start = self._bgm_saved[1]
+        self._play_bgm_track(start)
+
+    def _bgm_check_alive(self, token: int, pos_before: int):
+        """After resuming a long-paused stream, reload if VLC stalled."""
+        if not self.bgm_active or token != self._bgm_token or not self._bgm_loaded:
+            return
+        state = self.bgm_player.get_state()
+        if state == vlc.State.Paused:
+            return  # paused by the user
+        stalled = state == vlc.State.Playing and \
+            self.bgm_player.get_time() <= pos_before
+        if stalled or state in (vlc.State.Error, vlc.State.Ended,
+                                vlc.State.Stopped, vlc.State.NothingSpecial):
+            self._bgm_reload_from_saved(max(pos_before, 0) / 1000.0)
+
+    def _bgm_reload_from_saved(self, pos_s: float):
+        url = self._current_bgm()["url"]
+        self._forget_stream(url)
+        self._bgm_saved = (url, pos_s)
+        self._bgm_loaded = False
+        self.bgm_player.stop()
+        self._play_bgm_track(pos_s)
 
     def _bgm_suspend(self):
-        """Pause BGM (never stop); save position for exact-spot resume."""
+        """Pause background music (a queued song is starting)."""
+        self._bgm_wanted = False
+        if not self.bgm_active:
+            return
         self.bgm_active = False
-        try:
-            self._bgm_saved_ms = max(0, self.bg_player.get_time())
-        except Exception:
-            pass
-        if self.bg_player.get_state() == vlc.State.Playing:
-            self.bg_player.pause()
+        if self._bgm_loaded:
+            pos_ms = self.bgm_player.get_time()
+            if pos_ms and pos_ms > 0:
+                self._bgm_saved = (self._current_bgm()["url"], pos_ms / 1000.0)
+            self.bgm_player.set_pause(1)
 
     _pause_background = _bgm_suspend
 
-    def _resume_background(self):
-        self.mode = "bg"
-        self.transition_active = False
-        self.gap_playing = False
-        self.bgm_active = True
-        self.is_playing = False
-        self.current_song = None
-        self.now_playing_var.set(
-            f"🎵 背景音樂: {self.bg_current['title']}" if self.bg_current else "Nothing playing")
-        self._set_caption(cfg.CAPTION_BEFORE_FIRST if not self.ever_ordered else cfg.CAPTION_QUEUE_EMPTY)
-        self.pause_btn.config(state=tk.NORMAL, text="⏸ Pause")
-        self.skip_btn.config(state=tk.DISABLED)
-        self.fav_btn.config(state=tk.DISABLED)
-        if self.bg_player.get_state() == vlc.State.Paused:
-            self.bg_player.set_hwnd(self.bgm_surface.winfo_id())
-            self._raise_surface(self.bg_player)
-            self.bg_player.play()  # resumes at the paused position
-            self._assert_audio(self.bg_player)
-        elif self.bg_player.get_state() not in (vlc.State.Playing, vlc.State.Opening, vlc.State.Buffering):
-            self._start_background()
+    def _next_bgm(self):
+        self._bgm_loaded = False
+        self._bgm_saved = None
+        self._advance_bgm()
+        if self.bgm_active:
+            self._play_bgm_track()
 
-    def _on_bg_end(self, event):
-        self.root.after(0, lambda: self.mode == "bg" and self._start_background())
-
-    # ── Gap clip (between songs) ────────────────────────────────────────
-
-    def _preload_gap_clip(self):
-        """Silently preload a random 10s gap clip on its own player.
-
-        Only while a queued song is playing — never at startup / idle,
-        where only BGM may be audible.
-        """
-        if self.mode != "song":
+    def _play_bgm_track(self, start: float | None = None,
+                        expected_token: int | None = None):
+        if not self.bgm_active:
             return
+        if expected_token is not None and expected_token != self._bgm_token:
+            return
+        self._bgm_token += 1
+        token = self._bgm_token
+        track = self._current_bgm()
+        end = track.get("end")
+        if start is not None and end and start >= end - cfg.BGM_RESUME_MIN_LEFT_S:
+            self._next_bgm()  # almost finished: next track
+            return
+        start = max(track.get("start") or 0, start or 0) or None
+        if self._bgm_in_foreground():
+            self.now_playing_var.set("🎵 Loading background music...")
+            self._status("Loading background music...")
+        elif self._bgm_overlay_text:
+            self._show_message(self._bgm_overlay_text, top=True)
+
+        def extract():
+            try:
+                video_url, audio_url, title = self._get_stream(track["url"])
+                self._ui(self._start_bgm_playback, token, track,
+                         video_url, audio_url, title, start)
+            except Exception as exc:
+                self._ui(self._bgm_error, token, str(exc))
+        threading.Thread(target=extract, daemon=True).start()
+
+    def _start_bgm_playback(self, token: int, track: dict, video_url: str,
+                            audio_url: str | None, title: str,
+                            start: float | None):
+        if token != self._bgm_token or not self.bgm_active:
+            return  # superseded, or a song started meanwhile
+        self._bgm_failures = 0
+        self._bgm_loaded = True
+        self._bgm_title = f"[{track.get('label', 'BGM')}] {clean_title(title)}"
+        self._load_media(self.bgm_player, self.bgm_surface,
+                         video_url, audio_url, start, track.get("end"))
+        if self._bgm_in_foreground():
+            self._show_bgm_foreground()
+        else:
+            # Gap or loading: BGM video with the caption on top
+            if self._bgm_overlay_text:
+                self._show_over_bgm(self._bgm_overlay_text)
+            if self.current_song is None:
+                self.now_playing_var.set(f"🎵 BGM: {self._bgm_title}")
+
+    def _show_bgm_foreground(self):
+        # Nothing queued: keep 請點歌/沒歌啦 caption on the background MV
+        self._set_bgm_overlay(self._idle_caption())
+        self._show_bgm_video()
+        self.now_playing_var.set(f"🎵 BGM: {self._bgm_title}")
+        self.pause_btn.config(
+            text="▶ Resume" if self.bgm_player.get_state() == vlc.State.Paused
+            else "⏸ Pause")
+        self.pause_btn.config(state=tk.NORMAL)
+        self.skip_btn.config(state=tk.NORMAL)
+        self.fav_btn.config(state=tk.DISABLED)
+        self._status("Background music — add a song to the queue to start singing!")
+
+    def _on_bgm_end(self):
+        if self._bgm_loaded:
+            self._next_bgm()
+
+    def _on_bgm_error_event(self):
+        if not self._bgm_loaded:
+            return
+        if not self.bgm_active:
+            self._bgm_loaded = False
+            self._forget_stream(self._current_bgm()["url"])
+            return
+        self._bgm_loaded = False
+        self._bgm_error(self._bgm_token, "playback failed")
+
+    def _bgm_error(self, token: int, msg: str):
+        if not self.bgm_active or token != self._bgm_token:
+            return
+        track = self._current_bgm()
+        self._forget_stream(track["url"])
+        self._bgm_failures += 1
+        if not track.get("_retried") and self._bgm_failures < cfg.BGM_MAX_FAILURES:
+            # Often just an expired link (403): fresh link, retry track
+            track["_retried"] = True
+            self._bgm_track = track
+            start = self._bgm_saved[1] if self._bgm_saved and \
+                self._bgm_saved[0] == track["url"] else None
+            self.root.after(cfg.BGM_RETRY_MS,
+                            lambda: self._play_bgm_track(start, token))
+            return
+        if self._bgm_failures >= cfg.BGM_MAX_FAILURES:
+            # Every track failed; give up rather than retrying forever
+            if self._bgm_in_foreground():
+                self._show_message(cfg.IDLE_MESSAGE)
+                self.pause_btn.config(state=tk.DISABLED)
+                self.skip_btn.config(state=tk.DISABLED)
+                self.now_playing_var.set("Nothing playing")
+            self.bgm_active = False
+            if self._bgm_overlay_text:
+                self._show_message(self._bgm_overlay_text, top=True)
+            self._status(f"Background music unavailable: {msg}")
+            return
+        self._status(f"Background music error, trying next track: {msg}")
+        self._bgm_saved = None
+        self._advance_bgm()
+        self.root.after(cfg.BGM_RETRY_MS,
+                        lambda: self._play_bgm_track(None, token))
+
+    # ── Gap clip / transition ───────────────────────────────────────────
+    # Transition = gap period between two queued songs; gap = clip
+    # shown during it. Prepared ahead while a song plays (paused,
+    # volume 0, own audio output), health-checked every 2s. Only one
+    # player audible; last song goes straight back to BGM.
+
+    def _prepare_gap_clip(self):
+        if self.mode != "song":
+            return  # never at startup/idle: only BGM audible there
         if self.gap_preload and self.gap_preload.get("ready"):
             return
-        def ok(video_url, audio_url, info):
-            duration = info.get("duration") or 60
-            start = random.uniform(0, max(0, duration - cfg.GAP_SECONDS - 1))
-            self.gap_preload = {"video_url": video_url, "audio_url": audio_url,
-                                "start_ms": int(start * 1000), "ready": True}
-            # Buffer it muted/paused so it starts instantly later.
-            media = self.gap_instance.media_new(video_url)
-            media.add_option(f":network-caching={cfg.BUFFER_SECONDS * 1000}")
-            media.add_option(f":http-user-agent={cfg.VLC_USER_AGENT}")
-            media.add_option(f":start-time={start:.1f}")
-            if audio_url:
-                media.add_option(f":input-slave={audio_url}")
-            if self.mode != "song":
-                return  # song ended meanwhile; URLs kept, player untouched
-            self.root.update_idletasks()
-            self.gap_player.set_hwnd(self.gap_surface.winfo_id())
-            self.gap_player.set_media(media)
-            self.gap_player.audio_set_mute(True)
-            self.gap_player.audio_set_volume(0)
-            self.gap_player.play()
-            # Mute/volume set around play() can be dropped before the
-            # audio output exists — re-assert, then park it paused.
-            self.gap_player.audio_set_mute(True)
-            self.gap_player.audio_set_volume(0)
-            self.root.after(300, self._silence_gap_preload)
-            self.root.after(800, self._pause_gap_preload)
-            self._schedule_gap_health()
-        self._extract_stream(random.choice(cfg.GAP_CLIPS), ok, lambda msg: None)
+        section = random.choice(cfg.GAP_SECTIONS) if cfg.GAP_SECTIONS else None
+        if not section:
+            return
+        length = section.get("random_length", cfg.GAP_SECONDS)
+
+        def work():  # network off UI thread
+            try:
+                video_url, audio_url, _t = self._get_stream(section["source"])
+                duration = ktv_media.video_duration(section["source"]) or 60
+            except Exception:
+                return
+            lo = cfg.GAP_RANDOM_SKIP_START
+            hi = max(lo, duration - cfg.GAP_RANDOM_SKIP_END - length)
+            start = random.uniform(lo, hi) if hi > lo else 0
+            def ok():
+                if self.mode != "song":
+                    return
+                self.gap_preload = {"video_url": video_url,
+                                    "audio_url": audio_url, "start": start,
+                                    "length": length, "ready": True}
+                self._load_gap_clip()
+            self._ui(ok)
+        threading.Thread(target=work, daemon=True).start()
+
+    _preload_gap_clip = _prepare_gap_clip
+
+    def _load_gap_clip(self):
+        pre = self.gap_preload
+        if not pre or self.mode != "song":
+            return
+        media = self.gap_instance.media_new(pre["video_url"])
+        media.add_option(f":network-caching={cfg.NETWORK_CACHING_MS}")
+        media.add_option(f":http-user-agent={cfg.VLC_USER_AGENT}")
+        media.add_option(f":start-time={pre['start']:.1f}")
+        if pre["audio_url"]:
+            media.add_option(f":input-slave={pre['audio_url']}")
+        self.root.update_idletasks()
+        self.gap_player.set_hwnd(self.gap_surface.winfo_id())
+        self.gap_player.set_media(media)
+        self.gap_player.audio_set_mute(True)
+        self.gap_player.audio_set_volume(0)
+        self.gap_player.play()
+        self.gap_player.audio_set_mute(True)
+        self.gap_player.audio_set_volume(0)
+        self.root.after(300, self._silence_gap_preload)
+        self.root.after(800, self._pause_gap_preload)
+        self._schedule_gap_health()
 
     def _schedule_gap_health(self):
         if self._gap_health_timer:
             self.root.after_cancel(self._gap_health_timer)
-        self._gap_health_timer = self.root.after(cfg.GAP_HEALTH_CHECK_MS, self._gap_health_check)
+        self._gap_health_timer = self.root.after(cfg.GAP_HEALTH_CHECK_MS,
+                                                 self._gap_watch_parked)
 
-    def _gap_health_check(self):
-        """Every 2s: if prepared clip dropped, re-prepare it."""
+    def _gap_watch_parked(self):
+        """Every 2s: parked clip still has sound / not dropped."""
         self._gap_health_timer = None
         if self.mode == "gap":
             return
         if self.gap_preload and self.gap_preload.get("ready"):
-            if self.gap_player.get_state() in (vlc.State.Error, vlc.State.Stopped, vlc.State.Ended):
+            if self.gap_player.get_state() in (vlc.State.Error,
+                                               vlc.State.Stopped,
+                                               vlc.State.Ended):
                 self.gap_preload = None
                 if self.mode == "song":
-                    self._preload_gap_clip()
+                    self._prepare_gap_clip()
                 return
-            self._silence_gap_preload()  # parked clip: never audible
+            self._silence_gap_preload()
             self._schedule_gap_health()
+
+    _gap_health_check = _gap_watch_parked
 
     def _silence_gap_preload(self):
         if self.mode != "gap":
@@ -755,25 +1020,23 @@ class KaraokeApp:
             self.gap_player.pause()
 
     def _begin_song_transition(self):
-        """Between two queued songs only; last song -> straight BGM."""
         if not self.queue:
-            self._resume_background()  # no transition, 沒歌啦
+            self._play_next()  # no transition; resumes BGM + 沒歌啦
             return
         self.transition_active = True
         self._start_gap_clip()
 
     def _start_gap_clip(self):
-        """Play the preloaded random 10s clip with 下一首 caption."""
         self.mode = "gap"
         self._bgm_suspend()  # only one player audible
         nxt = self.queue[0]["title"] if self.queue else ""
-        self._set_caption(f"{cfg.CAPTION_NEXT_PREFIX}{nxt}")
-        self.now_playing_var.set(f"{cfg.CAPTION_NEXT_PREFIX}{nxt}")
-        pre = self.gap_preload
-        self.gap_preload = None
+        self._set_bgm_overlay(f"{cfg.NEXT_SONG_PREFIX}{nxt}")
+        self.now_playing_var.set(f"{cfg.NEXT_SONG_PREFIX}{nxt}")
+        pre, self.gap_preload = self.gap_preload, None
         if pre and pre.get("ready"):
             self.gap_player.set_hwnd(self.gap_surface.winfo_id())
-            self._raise_surface(self.gap_player)
+            self.gap_surface.tkraise()
+            self.caption_label.lift()
             self.gap_player.audio_set_mute(False)
             self.gap_player.audio_set_volume(self.volume_var.get())
             if self.gap_player.get_state() == vlc.State.Paused:
@@ -781,48 +1044,49 @@ class KaraokeApp:
                 self._assert_audio(self.gap_player)
                 self.root.after(600, lambda: self._assert_audio(self.gap_player))
             else:
-                self._play_on(self.gap_player, self.gap_instance,
-                              pre["video_url"], pre["audio_url"], pre["start_ms"])
+                self._load_media(self.gap_player, self.gap_surface,
+                                 pre["video_url"], pre["audio_url"], pre["start"])
             self.gap_playing = True
-            # Safety timer: clip length + 2.5s; watch-end ends it sooner.
-            self.gap_timer = self.root.after(int((cfg.GAP_SECONDS + 2.5) * 1000),
-                                             self._finish_song_transition)
-            self.root.after(3000, self._gap_check)  # no sound in 3s -> fallback
+            self.gap_timer = self.root.after(
+                int((pre.get("length", cfg.GAP_SECONDS) + 2.5) * 1000),
+                self._finish_song_transition)  # safety timer
+            self.root.after(3000, self._gap_check)
+            self.root.after(int(pre.get("length", cfg.GAP_SECONDS) * 1000),
+                            self._gap_watch_end)
         else:
             self._transition_bgm_fallback()
-        # Next clip prepares while the next song plays (_start_vlc_playback).
 
     def _gap_check(self):
+        """No sound 3s into the clip -> BGM fills the transition."""
         if self.mode == "gap" and self.gap_playing:
-            if self.gap_player.get_state() not in (vlc.State.Playing, vlc.State.Buffering) \
+            if self.gap_player.get_state() not in (vlc.State.Playing,
+                                                   vlc.State.Buffering) \
                     or self.gap_player.audio_get_volume() <= 0:
                 self._transition_bgm_fallback()
 
     def _transition_bgm_fallback(self):
-        """No clip / no sound: BGM fills SONG_TRANSITION_MS, same caption."""
         self.gap_playing = False
-        self.bgm_active = True
         self.transition_active = True
         if self.gap_timer:
             self.root.after_cancel(self.gap_timer)
         self.gap_player.stop()
-        self._raise_surface(self.bg_player)
-        if self.bg_player.get_state() == vlc.State.Paused:
-            self.bg_player.play()
-            self._assert_audio(self.bg_player)
+        self.bgm_active = False  # _bgm_resume flips it on
+        self._bgm_resume()  # BGM plays SONG_TRANSITION_MS, same caption
+        self._show_over_bgm(self._bgm_overlay_text or "")
         self.gap_timer = self.root.after(cfg.SONG_TRANSITION_MS,
                                          self._finish_song_transition)
 
     def _on_gap_error(self, event):
-        self.root.after(0, self._gap_audio_failed)
+        self._ui(self._gap_audio_failed)
 
     def _gap_audio_failed(self):
         if self.mode == "gap":
-            self.status_var.set("Gap clip failed — BGM transition fallback")
+            self._status("Gap clip failed — BGM transition fallback")
             self._transition_bgm_fallback()
 
     def _gap_watch_end(self):
-        self._finish_song_transition()
+        if self.mode == "gap" and self.gap_playing:
+            self._finish_song_transition()
 
     _on_gap_end = _gap_watch_end
 
@@ -831,86 +1095,101 @@ class KaraokeApp:
             return
         self.transition_active = False
         self.gap_playing = False
+        if self.gap_timer:
+            self.root.after_cancel(self.gap_timer)
+            self.gap_timer = None
         self.gap_player.stop()
         self._bgm_suspend()  # in case BGM filled in
+        self._set_bgm_overlay(None)
         self._set_caption("")
         self._play_next()
-
-    _end_gap_clip = _finish_song_transition
 
     # ── Queued songs ────────────────────────────────────────────────────
 
     def _play_next(self):
         if not self.queue:
-            self._resume_background()
+            self.mode = "bg"
+            self.is_playing = False
+            self.current_song = None
+            self.transition_active = False
+            self.gap_playing = False
+            self._set_bgm_overlay(self._idle_caption())
+            self._bgm_resume()  # exact spot + 沒歌啦
+            if self.bgm_active and self._bgm_loaded:
+                self._show_bgm_foreground()
             return
         song = self.queue.pop(0)
         self._refresh_queue_view()
         self.mode = "song"
         self.current_song = song
-        self.song_retries = 0
-        # Transition/BGM state (design): only one player audible.
-        self.transition_active = False
-        self.gap_playing = False
-        self.bgm_active = True
-        self._bgm_saved_ms = 0
-        self._gap_health_timer = None
         self._set_caption("")
         self.now_playing_var.set(f"Loading: {song['title']}")
-        self._attempt_song(song)
+        self._load_song(song)
 
-    def _attempt_song(self, song: dict):
-        self._extract_stream(
-            song["url"],
-            lambda v, a, info: self._start_vlc_playback(v, song, a),
-            lambda msg: self._playback_error(song, msg))
+    def _load_song(self, song: dict):
+        def work():
+            try:
+                video_url, audio_url, _title = self._get_stream(song["url"])
+                self._ui(self._start_vlc_playback, video_url, song, audio_url)
+            except Exception as exc:
+                self._ui(self._playback_error, song, str(exc))
+        threading.Thread(target=work, daemon=True).start()
 
-    def _start_vlc_playback(self, stream_url: str, song: dict, audio_url: str | None = None):
+    def _start_vlc_playback(self, stream_url: str, song: dict,
+                            audio_url: str | None = None):
+        if self.current_song is not song:
+            return
         self.idle_label.place_forget()
-        self._bgm_suspend()
-        self._play_on(self.player, self.vlc_instance, stream_url, audio_url)
+        self._bgm_suspend()  # pause background music right where it is
+        self._set_bgm_overlay(None)
+        self._show_song_video()
+        self._load_media(self.player, self.song_surface, stream_url, audio_url)
         self.is_playing = True
-        self.current_song = song
         self.now_playing_var.set(f"♪ {song['title']}")
-        self.pause_btn.config(state=tk.NORMAL, text="⏸ Pause")
-        self.skip_btn.config(state=tk.NORMAL)
-        self.fav_btn.config(state=tk.NORMAL)
-        self.status_var.set(f"Now playing: {song['title']}")
+        self.pause_btn.config(text="⏸ Pause")
+        for btn in (self.pause_btn, self.skip_btn, self.fav_btn):
+            btn.config(state=tk.NORMAL)
+        self._status(f"Now playing: {song['title']}")
         self._add_to_history(song)
-        self._preload_gap_clip()
+        self._prepare_gap_clip()
 
     def _playback_error(self, song: dict, msg: str):
-        # Up to two retries with a fresh link before skipping.
-        if self.song_retries < cfg.MAX_RETRIES:
-            self.song_retries += 1
-            self.status_var.set(f"Retry {self.song_retries}/{cfg.MAX_RETRIES}: {song['title']}")
-            self.root.after(500, lambda: self._attempt_song(song))
+        if self.current_song is not song:
             return
-        self.status_var.set(f"Error playing '{song['title']}': {msg} — skipping")
-        self.current_song = None
+        self._forget_stream(song["url"])
+        if song.get("_retries", 0) < cfg.SONG_RETRIES:
+            # Expired link (403) / dropped: fresh link and retry
+            song["_retries"] = song.get("_retries", 0) + 1
+            self.is_playing = False
+            self._status(f"Retrying '{song['title']}'...")
+            self.root.after(cfg.SONG_RETRY_DELAY_MS,
+                            lambda: self._load_song(song)
+                            if self.current_song is song else None)
+            return
+        self._status(f"Error playing '{song['title']}': {msg}")
         self.is_playing = False
-        self.root.after(500, self._after_song)
-
-    def _on_song_error(self, event):
-        self.root.after(0, lambda: self.current_song and
-                        self._playback_error(self.current_song, "VLC playback error"))
-
-    def _after_song(self):
-        """Song finished/skipped/failed: gap clip if more queued, else bg."""
-        self.is_playing = False
         self.current_song = None
-        if self.queue:
-            self._begin_song_transition()
-        else:
-            self._resume_background()  # last song: no transition
+        self._begin_song_transition()
 
-    def _on_song_end(self, event):
-        self.root.after(0, self._after_song)
+    def _on_song_error(self, event=None):
+        def handle():
+            if self.is_playing and self.current_song:
+                self._playback_error(self.current_song, "playback failed")
+        self._ui(handle)
+
+    def _on_song_end(self, event=None):
+        def handle():
+            if self.is_playing:
+                self.is_playing = False
+                self.current_song = None
+                self._begin_song_transition()
+        self._ui(handle)
+
 
     # ── Controls ────────────────────────────────────────────────────────
 
     def _active_player(self):
-        return {"song": self.player, "gap": self.gap_player}.get(self.mode, self.bg_player)
+        return {"song": self.player, "gap": self.gap_player}.get(self.mode, self.bgm_player)
 
     def _toggle_pause(self):
         player = self._active_player()
@@ -925,20 +1204,25 @@ class KaraokeApp:
             self.status_var.set("Playing")
 
     def _skip(self):
-        if self.mode == "gap":
+        if self.mode == "bg":
+            self._next_bgm()
+        elif self.mode == "gap":
             if self.gap_timer:
                 self.root.after_cancel(self.gap_timer)
             self.gap_player.stop()
-            self._pause_background()
+            self.transition_active = False
+            self.gap_playing = False
             self._set_caption("")
             self._play_next()
         elif self.mode == "song":
             self.player.stop()
-            self._after_song()
+            self.is_playing = False
+            self.current_song = None
+            self._begin_song_transition()
 
     def _on_volume_change(self, val):
         vol = int(float(val))
-        for player in (self.player, self.bg_player):
+        for player in (self.player, self.bgm_player):
             player.audio_set_volume(vol)
             player.audio_set_mute(False)
         if self.mode == "gap" and self.gap_playing:

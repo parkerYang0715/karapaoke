@@ -12,25 +12,62 @@ import re
 # your favorites + history (falling back to the playlist if both empty).
 BGM_LIST_URL = "https://youtube.com/playlist?list=PLcZqaKFEWUQJDO3-7YzmzO5NdnAjkSIsH"
 BGM_SINGLES: list[str] = []  # optional explicit single-song URLs
+BGM_LIST_LIMIT = None  # None = whole playlist; N = first N tracks
+BGM_LIST_RETRY_MS = 15000  # playlist load failed: retry after this
+BGM_RETRY_MS = 1000  # wait before next BGM track after a failure
+BGM_MAX_FAILURES = 6  # consecutive BGM failures before giving up
+BGM_RESUME_MIN_LEFT_S = 5  # resume: <this many s left -> next track
 
 # ── Gap clips (between songs) ───────────────────────────────────────────
 # A random GAP_SECONDS section of one of these plays with a 下一首 caption.
-GAP_CLIPS = ["https://www.youtube.com/watch?v=Cvxu9yd_-YY"]
+# Each entry: YouTube URL / local file, fixed "segments" [(start,end),...]
+# or "random_length" seconds picked at random.
+GAP_CLIPS = [{"source": "https://www.youtube.com/watch?v=Cvxu9yd_-YY",
+              "random_length": 10}]
 GAP_SECONDS = 10
 SONG_TRANSITION_MS = 5000  # BGM fallback transition length
 GAP_HEALTH_CHECK_MS = 2000  # re-prepare dropped gap clip
+GAP_RANDOM_SKIP_START = 5  # random sections avoid first seconds
+GAP_RANDOM_SKIP_END = 15  # ...and last seconds of the video
+
+
+def _build_gap_sections():
+    import os
+    sections = []
+    for clip in GAP_CLIPS:
+        if isinstance(clip, str):
+            clip = {"source": clip, "random_length": GAP_SECONDS}
+        src = clip.get("source", "")
+        if src and not src.startswith("http") and not os.path.isfile(src):
+            continue  # missing local files are left out
+        sections.append(clip)
+    return sections
+
+
+GAP_SECTIONS = _build_gap_sections()  # built from GAP_CLIPS; don't edit
 
 # ── Captions ────────────────────────────────────────────────────────────
-CAPTION_BEFORE_FIRST = "請點歌"
-CAPTION_QUEUE_EMPTY = "沒歌啦"
-CAPTION_NEXT_PREFIX = "下一首: "
+START_MESSAGE = "請點歌"
+NO_SONG_MESSAGE = "沒歌啦"
+NEXT_SONG_PREFIX = "下一首: "
+IDLE_MESSAGE = "🎤 Search for a song..."
+OVERLAY_SIZE = 34
+OVERLAY_OPACITY = 210  # 0-255 (Tk labels opaque; kept for tuning)
+OVERLAY_Y = 24  # caption distance from top (px)
+# Back-compat aliases
+CAPTION_BEFORE_FIRST = START_MESSAGE
+CAPTION_QUEUE_EMPTY = NO_SONG_MESSAGE
+CAPTION_NEXT_PREFIX = NEXT_SONG_PREFIX
 CAPTION_FONT_SIZE = 20
-CAPTION_OPACITY = 1.0  # Tk labels are opaque; kept for parity/tuning
-CAPTION_RELY = 0.92  # vertical position (0=top, 1=bottom)
+CAPTION_RELY = 0.92
 
 # ── Playback reliability ────────────────────────────────────────────────
-BUFFER_SECONDS = 2
-MAX_RETRIES = 2
+NETWORK_CACHING_MS = 2000  # VLC read-ahead buffer (songs + BGM)
+BUFFER_SECONDS = NETWORK_CACHING_MS // 1000
+SONG_RETRIES = 2
+SONG_RETRY_DELAY_MS = 1500
+MAX_RETRIES = SONG_RETRIES
+STREAM_CACHE_TTL_S = 1800  # how long a fetched play link is reused
 HISTORY_MAX = 100
 # Prefer H.264 (avc1) for VLC compatibility; fall back to any codec.
 # Prefer a combined audio+video stream: separate video + input-slave
@@ -57,10 +94,11 @@ YT_CLIENT_ATTEMPTS = [
     (None, FORMAT_SELECTOR_SPLIT),
 ]
 VLC_USER_AGENT = "VLC/3.0.20 LibVLC/3.0.20"
-VLC_OPTIONS = ["--no-xlib", "--no-video-title-show",
-               f"--network-caching={BUFFER_SECONDS * 1000}"]
+VLC_ARGS = ["--no-xlib", "--no-video-title-show",
+            f"--network-caching={NETWORK_CACHING_MS}"]
+VLC_OPTIONS = VLC_ARGS
 
-_TITLE_NOISE = re.compile(r"(?i)\b(?:ktv|karaoke)\b|伴唱")
+_TITLE_NOISE = re.compile(r"(?i)\b(?:ktv|karaoke)\b|伴唱(?:版)?|\s*(?:版|帶|version)\s*$")
 
 
 def clean_title(title: str) -> str:

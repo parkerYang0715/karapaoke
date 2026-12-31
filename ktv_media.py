@@ -36,11 +36,14 @@ def setup_vlc_path():
 
 def load_vlc():
     """Import python-vlc, or raise RuntimeError explaining the fix."""
+    global vlc, VLC_ERROR
     setup_vlc_path()
     try:
-        import vlc
+        import vlc as _vlc
+        vlc, VLC_ERROR = _vlc, None
         return vlc
     except (FileNotFoundError, OSError) as exc:
+        VLC_ERROR = str(exc)
         python_bits = struct.calcsize("P") * 8
         raise RuntimeError(
             f"Could not load VLC.\n\n"
@@ -60,11 +63,11 @@ def _entry_song(e):
     }
 
 
-def search_youtube(query: str, limit: int = 10) -> list[dict]:
+def search_youtube(query: str, count: int = 10) -> list[dict]:
     """Search "<query> karaoke" on YouTube; returns song dicts."""
     opts = {"quiet": True, "no_warnings": True, "extract_flat": True, "skip_download": True}
     with yt_dlp.YoutubeDL(opts) as ydl:
-        info = ydl.extract_info(f"ytsearch{limit}:{query} karaoke", download=False)
+        info = ydl.extract_info(f"ytsearch{count}:{query} karaoke", download=False)
     return [_entry_song(e) for e in (info.get("entries") or []) if e]
 
 
@@ -130,9 +133,26 @@ def video_duration(url: str):
     return info.get("duration")
 
 
-def playlist_tracks(url: str) -> list[dict]:
-    """All tracks of a playlist as song dicts (background music)."""
+def playlist_tracks(url: str, limit=None) -> list[dict]:
+    """Playlist tracks [{label:"L1",url,title,...}], skipping
+    private/deleted videos. limit=None uses the whole playlist."""
     opts = {"quiet": True, "no_warnings": True, "extract_flat": True, "skip_download": True}
     with yt_dlp.YoutubeDL(opts) as ydl:
         info = ydl.extract_info(url, download=False)
-    return [_entry_song(e) for e in (info.get("entries") or []) if e]
+    tracks = []
+    for e in info.get("entries") or []:
+        if not e or e.get("title") in ("[Private video]", "[Deleted video]"):
+            continue
+        song = _entry_song(e)
+        song["label"] = f"L{len(tracks) + 1}"
+        tracks.append(song)
+        if limit and len(tracks) >= limit:
+            break
+    return tracks
+
+
+# Importing this module does NOT auto-load VLC (karaoke.py calls
+# load_vlc() so it can show the error popup); vlc/VLC_ERROR are filled
+# by load_vlc() for callers that prefer the photo API.
+vlc = None
+VLC_ERROR = None
