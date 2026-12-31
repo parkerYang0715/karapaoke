@@ -17,7 +17,8 @@ BGM_SINGLES: list[str] = []  # optional explicit single-song URLs
 # A random GAP_SECONDS section of one of these plays with a 下一首 caption.
 GAP_CLIPS = ["https://www.youtube.com/watch?v=Cvxu9yd_-YY"]
 GAP_SECONDS = 10
-FALLBACK_GAP_SECONDS = 5  # shorter gap when a clip fails to load
+SONG_TRANSITION_MS = 5000  # BGM fallback transition length
+GAP_HEALTH_CHECK_MS = 2000  # re-prepare dropped gap clip
 
 # ── Captions ────────────────────────────────────────────────────────────
 CAPTION_BEFORE_FIRST = "請點歌"

@@ -131,3 +131,15 @@ video, captions or timings, edit **`ktv_settings.py`** only.
 - **No video / black screen** — Check your internet connection. Try a different search query.
 - **Audio but no video** — Update VLC to the latest version.
 - **No audio** — Make sure VLC architecture matches Python (both 64-bit or both 32-bit).
+
+
+## Transition vs BGM
+
+Timeline: startup BGM + 請點歌 → song ordered (BGM keeps playing while
+Loading) → song plays (BGM paused, never stopped) → transition between
+two queued songs: ~10s gap clip + 下一首 caption → next song. After the
+last song there is no transition: BGM resumes at the exact spot + 沒歌啦.
+The gap clip is prepared ahead (paused, volume 0, own surface/output,
+health-checked every 2s); if no clip is ready or it has no sound, BGM
+fills a 5s transition with the same 下一首 caption. Only one player is
+audible at a time.

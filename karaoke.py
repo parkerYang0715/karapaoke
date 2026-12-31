@@ -46,6 +46,12 @@ class KaraokeApp:
         self.gap_preload: dict | None = None
         self.gap_timer = None
         self.song_retries = 0
+        # Transition/BGM state (design): only one player audible.
+        self.transition_active = False
+        self.gap_playing = False
+        self.bgm_active = True
+        self._bgm_saved_ms = 0
+        self._gap_health_timer = None
         self.fullscreen = False
 
         # Persistent data
@@ -636,13 +642,23 @@ class KaraokeApp:
             lambda v, a, info: self.mode == "bg" and self._play_on(self.bg_player, self.bg_instance, v, a),
             lambda msg: self.root.after(1000, self._start_background))
 
-    def _pause_background(self):
-        # Pause (never stop) so resume continues from the exact same spot.
+    def _bgm_suspend(self):
+        """Pause BGM (never stop); save position for exact-spot resume."""
+        self.bgm_active = False
+        try:
+            self._bgm_saved_ms = max(0, self.bg_player.get_time())
+        except Exception:
+            pass
         if self.bg_player.get_state() == vlc.State.Playing:
             self.bg_player.pause()
 
+    _pause_background = _bgm_suspend
+
     def _resume_background(self):
         self.mode = "bg"
+        self.transition_active = False
+        self.gap_playing = False
+        self.bgm_active = True
         self.is_playing = False
         self.current_song = None
         self.now_playing_var.set(
@@ -684,16 +700,44 @@ class KaraokeApp:
             self.gap_player.set_media(media)
             self.gap_player.play()
             self.gap_player.audio_set_mute(True)
+            self.gap_player.audio_set_volume(0)  # prepared clip: volume 0, own output
             self.root.after(800, self._pause_gap_preload)
+            self._schedule_gap_health()
         self._extract_stream(random.choice(cfg.GAP_CLIPS), ok, lambda msg: None)
+
+    def _schedule_gap_health(self):
+        if self._gap_health_timer:
+            self.root.after_cancel(self._gap_health_timer)
+        self._gap_health_timer = self.root.after(cfg.GAP_HEALTH_CHECK_MS, self._gap_health_check)
+
+    def _gap_health_check(self):
+        """Every 2s: if prepared clip dropped, re-prepare it."""
+        self._gap_health_timer = None
+        if self.mode == "gap":
+            return
+        if self.gap_preload and self.gap_preload.get("ready"):
+            if self.gap_player.get_state() in (vlc.State.Error, vlc.State.Stopped, vlc.State.Ended):
+                self.gap_preload = None
+                self._preload_gap_clip()
+                return
+            self._schedule_gap_health()
 
     def _pause_gap_preload(self):
         if self.mode != "gap" and self.gap_player.get_state() == vlc.State.Playing:
             self.gap_player.pause()
 
-    def _play_gap_clip(self):
+    def _begin_song_transition(self):
+        """Between two queued songs only; last song -> straight BGM."""
+        if not self.queue:
+            self._resume_background()  # no transition, 沒歌啦
+            return
+        self.transition_active = True
+        self._start_gap_clip()
+
+    def _start_gap_clip(self):
         """Play the preloaded random 10s clip with 下一首 caption."""
         self.mode = "gap"
+        self._bgm_suspend()  # only one player audible
         nxt = self.queue[0]["title"] if self.queue else ""
         self._set_caption(f"{cfg.CAPTION_NEXT_PREFIX}{nxt}")
         self.now_playing_var.set(f"{cfg.CAPTION_NEXT_PREFIX}{nxt}")
@@ -709,34 +753,60 @@ class KaraokeApp:
             else:
                 self._play_on(self.gap_player, self.gap_instance,
                               pre["video_url"], pre["audio_url"], pre["start_ms"])
+            self.gap_playing = True
+            # Safety timer: clip length + 2.5s; watch-end ends it sooner.
+            self.gap_timer = self.root.after(int((cfg.GAP_SECONDS + 2.5) * 1000),
+                                             self._finish_song_transition)
+            self.root.after(3000, self._gap_check)  # no sound in 3s -> fallback
         else:
-            # Not preloaded: extract fresh now; bg music fills any silence.
-            self._extract_stream(
-                random.choice(cfg.GAP_CLIPS),
-                lambda v, a, info: self.mode == "gap" and self._play_on(
-                    self.gap_player, self.gap_instance, v, a,
-                    int(random.uniform(0, max(0, (info.get("duration") or 60) - 11)) * 1000)),
-                lambda msg: self._gap_audio_failed())
-        self.gap_timer = self.root.after(cfg.GAP_SECONDS * 1000, self._end_gap_clip)
+            self._transition_bgm_fallback()
         self.root.after(500, self._preload_gap_clip)
+
+    def _gap_check(self):
+        if self.mode == "gap" and self.gap_playing:
+            if self.gap_player.get_state() not in (vlc.State.Playing, vlc.State.Buffering) \
+                    or self.gap_player.audio_get_volume() <= 0:
+                self._transition_bgm_fallback()
+
+    def _transition_bgm_fallback(self):
+        """No clip / no sound: BGM fills SONG_TRANSITION_MS, same caption."""
+        self.gap_playing = False
+        self.bgm_active = True
+        self.transition_active = True
+        if self.gap_timer:
+            self.root.after_cancel(self.gap_timer)
+        self.gap_player.stop()
+        self._raise_surface(self.bg_player)
+        if self.bg_player.get_state() == vlc.State.Paused:
+            self.bg_player.play()
+            self._assert_audio(self.bg_player)
+        self.gap_timer = self.root.after(cfg.SONG_TRANSITION_MS,
+                                         self._finish_song_transition)
 
     def _on_gap_error(self, event):
         self.root.after(0, self._gap_audio_failed)
 
     def _gap_audio_failed(self):
-        # Clip sound failed: background music fills in during the clip.
-        if self.mode == "gap" and self.bg_player.get_state() == vlc.State.Paused:
-            self.status_var.set("Gap clip audio failed — background music filling in")
-            self.bg_player.play()
-            self._assert_audio(self.bg_player)
+        if self.mode == "gap":
+            self.status_var.set("Gap clip failed — BGM transition fallback")
+            self._transition_bgm_fallback()
 
-    def _end_gap_clip(self):
+    def _gap_watch_end(self):
+        self._finish_song_transition()
+
+    _on_gap_end = _gap_watch_end
+
+    def _finish_song_transition(self):
         if self.mode != "gap":
             return
+        self.transition_active = False
+        self.gap_playing = False
         self.gap_player.stop()
-        self._pause_background()  # in case it filled in
+        self._bgm_suspend()  # in case BGM filled in
         self._set_caption("")
         self._play_next()
+
+    _end_gap_clip = _finish_song_transition
 
     # ── Queued songs ────────────────────────────────────────────────────
 
@@ -749,6 +819,12 @@ class KaraokeApp:
         self.mode = "song"
         self.current_song = song
         self.song_retries = 0
+        # Transition/BGM state (design): only one player audible.
+        self.transition_active = False
+        self.gap_playing = False
+        self.bgm_active = True
+        self._bgm_saved_ms = 0
+        self._gap_health_timer = None
         self._set_caption("")
         self.now_playing_var.set(f"Loading: {song['title']}")
         self._attempt_song(song)
@@ -761,6 +837,7 @@ class KaraokeApp:
 
     def _start_vlc_playback(self, stream_url: str, song: dict, audio_url: str | None = None):
         self.idle_label.place_forget()
+        self._bgm_suspend()
         self._play_on(self.player, self.vlc_instance, stream_url, audio_url)
         self.is_playing = True
         self.current_song = song
@@ -793,9 +870,9 @@ class KaraokeApp:
         self.is_playing = False
         self.current_song = None
         if self.queue:
-            self._play_gap_clip()
+            self._begin_song_transition()
         else:
-            self._resume_background()
+            self._resume_background()  # last song: no transition
 
     def _on_song_end(self, event):
         self.root.after(0, self._after_song)
@@ -831,10 +908,12 @@ class KaraokeApp:
 
     def _on_volume_change(self, val):
         vol = int(float(val))
-        for player in (self.player, self.bg_player, self.gap_player):
+        for player in (self.player, self.bg_player):
             player.audio_set_volume(vol)
-            if not (player is self.gap_player and self.mode != "gap"):
-                player.audio_set_mute(False)
+            player.audio_set_mute(False)
+        if self.mode == "gap" and self.gap_playing:
+            self.gap_player.audio_set_volume(vol)
+            self.gap_player.audio_set_mute(False)
 
     # ── Helpers ─────────────────────────────────────────────────────────
 
