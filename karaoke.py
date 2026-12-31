@@ -1,85 +1,29 @@
-"""Karaoke Player V1.1 — YouTube karaoke with background music, gap clips, history & favorites."""
+"""Karaoke Player — Tkinter app.
 
-import ctypes
+Settings live in ktv_settings.py (edit there to change BGM/gap/timings);
+YouTube + VLC helpers live in ktv_media.py.
+"""
+
 import json
 import os
-import platform
 import random
-import re
-import struct
 import sys
 import threading
 import tkinter as tk
 from datetime import datetime
 from tkinter import ttk, messagebox
 
-
-def _setup_vlc_path():
-    """Locate VLC and handle 32-bit Python / 64-bit VLC mismatch."""
-    python_bits = struct.calcsize("P") * 8  # 32 or 64
-
-    # Common VLC install locations on Windows
-    candidates = []
-    if python_bits == 64:
-        candidates.append(os.path.join(os.environ.get("ProgramFiles", r"C:\Program Files"), "VideoLAN", "VLC"))
-        candidates.append(os.path.join(os.environ.get("ProgramFiles(x86)", r"C:\Program Files (x86)"), "VideoLAN", "VLC"))
-    else:
-        candidates.append(os.path.join(os.environ.get("ProgramFiles(x86)", r"C:\Program Files (x86)"), "VideoLAN", "VLC"))
-        candidates.append(os.path.join(os.environ.get("ProgramFiles", r"C:\Program Files"), "VideoLAN", "VLC"))
-
-    for path in candidates:
-        dll = os.path.join(path, "libvlc.dll")
-        if os.path.isfile(dll):
-            os.environ["PYTHON_VLC_MODULE_PATH"] = path
-            os.environ["PYTHON_VLC_LIB_PATH"] = dll
-            if hasattr(os, "add_dll_directory"):
-                os.add_dll_directory(path)
-            return path
-
-    return None
-
-
-vlc_path = _setup_vlc_path()
+import ktv_media
+import ktv_settings as cfg
+from ktv_settings import clean_title
 
 try:
-    import vlc
-except (FileNotFoundError, OSError) as exc:
-    python_bits = struct.calcsize("P") * 8
-    msg = (
-        f"Could not load VLC.\n\n"
-        f"Your Python is {python_bits}-bit but VLC may be a different architecture.\n"
-        f"Please install the {python_bits}-bit version of VLC, or install "
-        f"{'64' if python_bits == 32 else '32'}-bit Python to match your VLC.\n\n"
-        f"VLC download: https://www.videolan.org/vlc/\n\n"
-        f"Error: {exc}"
-    )
-    root = tk.Tk()
-    root.withdraw()
-    messagebox.showerror("VLC Not Found", msg)
+    vlc = ktv_media.load_vlc()
+except RuntimeError as exc:
+    _root = tk.Tk()
+    _root.withdraw()
+    messagebox.showerror("VLC Not Found", str(exc))
     sys.exit(1)
-
-import yt_dlp
-
-HISTORY_MAX = 100
-BG_PLAYLIST_URL = "https://youtube.com/playlist?list=PLcZqaKFEWUQJDO3-7YzmzO5NdnAjkSIsH"
-GAP_CLIP_URL = "https://www.youtube.com/watch?v=Cvxu9yd_-YY"
-GAP_CLIP_SECONDS = 10
-MAX_RETRIES = 2
-# Prefer H.264 (avc1) for VLC compatibility; fall back to any codec.
-FORMAT_SELECTOR = (
-    "bestvideo[vcodec^=avc1][height<=720]+bestaudio/"
-    "best[vcodec^=avc1][height<=720]/"
-    "bestvideo[height<=720]+bestaudio/best[height<=720]/best"
-)
-_TITLE_NOISE = re.compile(r"(?i)\b(?:ktv|karaoke)\b|伴唱")
-
-
-def clean_title(title: str) -> str:
-    """Strip KTV / 伴唱 / karaoke (case-insensitive) from a song name."""
-    cleaned = _TITLE_NOISE.sub("", title or "")
-    cleaned = re.sub(r"[\[\(【（]\s*[\]\)】）]", "", cleaned)
-    cleaned = re.sub(r"\s{2,}", " ", cleaned).strip(" -|·")
-    return cleaned or (title or "Unknown").strip()
 
 
 class KaraokeApp:
@@ -111,7 +55,7 @@ class KaraokeApp:
 
         # VLC: three separate players/instances (own audio outputs).
         # 2-second network buffer for reliability.
-        vlc_args = ["--no-xlib", "--network-caching=2000"]
+        vlc_args = cfg.VLC_OPTIONS
         self.vlc_instance = vlc.Instance(*vlc_args)
         self.player = self.vlc_instance.media_player_new()
         self.bg_instance = vlc.Instance(*vlc_args)
@@ -130,7 +74,7 @@ class KaraokeApp:
 
         self._build_ui()
         self._bind_keys()
-        self._set_caption("請點歌")
+        self._set_caption(cfg.CAPTION_BEFORE_FIRST)
         self.root.after(500, self._start_background)
         self.root.after(1500, self._preload_gap_clip)
 
@@ -174,7 +118,7 @@ class KaraokeApp:
             "played_at": datetime.now().isoformat(timespec="seconds"),
         }
         self.history.insert(0, entry)
-        self.history = self.history[:HISTORY_MAX]
+        self.history = self.history[:cfg.HISTORY_MAX]
         self._save_data()
         self._refresh_history_view()
 
@@ -322,16 +266,16 @@ class KaraokeApp:
 
         self.idle_label = tk.Label(
             self.video_frame,
-            text="請點歌",
+            text=cfg.CAPTION_BEFORE_FIRST,
             font=("Segoe UI", 16),
             bg="black",
             fg="white",
         )
         self.idle_label.place(relx=0.5, rely=0.5, anchor=tk.CENTER)
         self.caption_label = tk.Label(
-            self.video_frame, text="", font=("Segoe UI", 20, "bold"),
+            self.video_frame, text="", font=("Segoe UI", cfg.CAPTION_FONT_SIZE, "bold"),
             bg="black", fg="yellow")
-        self.caption_label.place(relx=0.5, rely=0.92, anchor=tk.CENTER)
+        self.caption_label.place(relx=0.5, rely=cfg.CAPTION_RELY, anchor=tk.CENTER)
 
         # Controls bar
         controls = ttk.Frame(parent)
@@ -430,30 +374,11 @@ class KaraokeApp:
         self.status_var.set(f"Searching for '{query} karaoke'...")
 
         def do_search():
-            search_query = f"ytsearch10:{query} karaoke"
-            ydl_opts = {
-                "quiet": True,
-                "no_warnings": True,
-                "extract_flat": True,
-                "skip_download": True,
-            }
             try:
-                with yt_dlp.YoutubeDL(ydl_opts) as ydl:
-                    info = ydl.extract_info(search_query, download=False)
-                    entries = info.get("entries", []) if info else []
-                results = []
-                for e in entries:
-                    if e:
-                        results.append({
-                            "title": clean_title(e.get("title", "Unknown")),
-                            "url": e.get("url") or e.get("webpage_url") or f"https://www.youtube.com/watch?v={e.get('id', '')}",
-                            "duration": e.get("duration"),
-                            "channel": e.get("channel") or e.get("uploader") or "",
-                        })
+                results = ktv_media.search_youtube(query)
                 self.root.after(0, lambda: self._show_search_results(results))
             except Exception as exc:
                 self.root.after(0, lambda: self._search_error(str(exc)))
-
         threading.Thread(target=do_search, daemon=True).start()
 
     def _show_search_results(self, results: list[dict]):
@@ -514,7 +439,7 @@ class KaraokeApp:
             self._pause_background()
             self._play_next()
         elif self.mode == "gap" and self.queue:
-            self._set_caption(f"下一首: {self.queue[0]['title']}")
+            self._set_caption(f"{cfg.CAPTION_NEXT_PREFIX}{self.queue[0]['title']}")
 
     def _remove_from_queue(self):
         sel = self.queue_tree.selection()
@@ -600,21 +525,8 @@ class KaraokeApp:
     def _extract_stream(self, url: str, on_ok, on_err):
         """Re-extract a fresh stream URL each time; never cache URLs."""
         def work():
-            ydl_opts = {"quiet": True, "no_warnings": True,
-                        "format": FORMAT_SELECTOR, "skip_download": True}
             try:
-                with yt_dlp.YoutubeDL(ydl_opts) as ydl:
-                    info = ydl.extract_info(url, download=False)
-                video_url = audio_url = None
-                formats = info.get("requested_formats")
-                if formats and len(formats) >= 2:
-                    video_url, audio_url = formats[0].get("url"), formats[1].get("url")
-                elif formats:
-                    video_url = formats[0].get("url")
-                else:
-                    video_url = info.get("url")
-                if not video_url:
-                    raise RuntimeError("Could not extract stream URL")
+                video_url, audio_url, info = ktv_media.extract_stream(url)
                 self.root.after(0, lambda: on_ok(video_url, audio_url, info))
             except Exception as exc:
                 self.root.after(0, lambda: on_err(str(exc)))
@@ -622,7 +534,7 @@ class KaraokeApp:
 
     def _play_on(self, player, instance, video_url, audio_url=None, start_ms=None):
         media = instance.media_new(video_url)
-        media.add_option(":network-caching=2000")
+        media.add_option(f":network-caching={cfg.BUFFER_SECONDS * 1000}")
         if audio_url:
             media.add_option(f":input-slave={audio_url}")
         if start_ms:
@@ -633,7 +545,7 @@ class KaraokeApp:
         player.play()
 
     # ── Background music ────────────────────────────────────────────────
-    # Alternates turns: one random song from BG_PLAYLIST_URL, then one
+    # Alternates turns: one random song from cfg.BGM_LIST_URL, then one
     # random "single" from favorites+history (falls back to the playlist
     # when that pool is empty), and so on.
 
@@ -643,6 +555,9 @@ class KaraokeApp:
         turn, self.bg_turn = self.bg_turn, ("single" if self.bg_turn == "playlist" else "playlist")
         if turn == "single":
             pool, seen = [], set()
+            for url in cfg.BGM_SINGLES:
+                pool.append({"title": "背景音樂", "url": url})
+                seen.add(url)
             for e in self.favorites + self.history:
                 if e.get("url") and e["url"] not in seen:
                     seen.add(e["url"]); pool.append(e)
@@ -659,13 +574,7 @@ class KaraokeApp:
             pick(self.playlist_cache); return
         def work():
             try:
-                with yt_dlp.YoutubeDL({"quiet": True, "no_warnings": True,
-                                       "extract_flat": True, "skip_download": True}) as ydl:
-                    info = ydl.extract_info(BG_PLAYLIST_URL, download=False)
-                entries = [{"title": clean_title(e.get("title", "Unknown")),
-                            "url": e.get("url") or f"https://www.youtube.com/watch?v={e.get('id','')}",
-                            "duration": e.get("duration"), "channel": e.get("channel") or ""}
-                           for e in (info.get("entries") or []) if e]
+                entries = ktv_media.playlist_tracks(cfg.BGM_LIST_URL)
                 self.playlist_cache = entries
                 self.root.after(0, lambda: pick(entries))
             except Exception as exc:
@@ -677,7 +586,7 @@ class KaraokeApp:
             return
         self.bg_current = song
         self.now_playing_var.set(f"🎵 背景音樂: {song['title']}")
-        self._set_caption("請點歌" if not self.ever_ordered else "沒歌啦")
+        self._set_caption(cfg.CAPTION_BEFORE_FIRST if not self.ever_ordered else cfg.CAPTION_QUEUE_EMPTY)
         self._extract_stream(
             song["url"],
             lambda v, a, info: self.mode == "bg" and self._play_on(self.bg_player, self.bg_instance, v, a),
@@ -694,7 +603,7 @@ class KaraokeApp:
         self.current_song = None
         self.now_playing_var.set(
             f"🎵 背景音樂: {self.bg_current['title']}" if self.bg_current else "Nothing playing")
-        self._set_caption("請點歌" if not self.ever_ordered else "沒歌啦")
+        self._set_caption(cfg.CAPTION_BEFORE_FIRST if not self.ever_ordered else cfg.CAPTION_QUEUE_EMPTY)
         self.pause_btn.config(state=tk.NORMAL, text="⏸ Pause")
         self.skip_btn.config(state=tk.DISABLED)
         self.fav_btn.config(state=tk.DISABLED)
@@ -715,12 +624,12 @@ class KaraokeApp:
             return
         def ok(video_url, audio_url, info):
             duration = info.get("duration") or 60
-            start = random.uniform(0, max(0, duration - GAP_CLIP_SECONDS - 1))
+            start = random.uniform(0, max(0, duration - cfg.GAP_SECONDS - 1))
             self.gap_preload = {"video_url": video_url, "audio_url": audio_url,
                                 "start_ms": int(start * 1000), "ready": True}
             # Buffer it muted/paused so it starts instantly later.
             media = self.gap_instance.media_new(video_url)
-            media.add_option(":network-caching=2000")
+            media.add_option(f":network-caching={cfg.BUFFER_SECONDS * 1000}")
             media.add_option(f":start-time={start:.1f}")
             if audio_url:
                 media.add_option(f":input-slave={audio_url}")
@@ -728,7 +637,7 @@ class KaraokeApp:
             self.gap_player.audio_set_mute(True)
             self.gap_player.play()
             self.root.after(800, self._pause_gap_preload)
-        self._extract_stream(GAP_CLIP_URL, ok, lambda msg: None)
+        self._extract_stream(random.choice(cfg.GAP_CLIPS), ok, lambda msg: None)
 
     def _pause_gap_preload(self):
         if self.mode != "gap" and self.gap_player.get_state() == vlc.State.Playing:
@@ -738,8 +647,8 @@ class KaraokeApp:
         """Play the preloaded random 10s clip with 下一首 caption."""
         self.mode = "gap"
         nxt = self.queue[0]["title"] if self.queue else ""
-        self._set_caption(f"下一首: {nxt}")
-        self.now_playing_var.set(f"下一首: {nxt}")
+        self._set_caption(f"{cfg.CAPTION_NEXT_PREFIX}{nxt}")
+        self.now_playing_var.set(f"{cfg.CAPTION_NEXT_PREFIX}{nxt}")
         pre = self.gap_preload
         self.gap_preload = None
         if pre and pre.get("ready"):
@@ -754,12 +663,12 @@ class KaraokeApp:
         else:
             # Not preloaded: extract fresh now; bg music fills any silence.
             self._extract_stream(
-                GAP_CLIP_URL,
+                random.choice(cfg.GAP_CLIPS),
                 lambda v, a, info: self.mode == "gap" and self._play_on(
                     self.gap_player, self.gap_instance, v, a,
                     int(random.uniform(0, max(0, (info.get("duration") or 60) - 11)) * 1000)),
                 lambda msg: self._gap_audio_failed())
-        self.gap_timer = self.root.after(GAP_CLIP_SECONDS * 1000, self._end_gap_clip)
+        self.gap_timer = self.root.after(cfg.GAP_SECONDS * 1000, self._end_gap_clip)
         self.root.after(500, self._preload_gap_clip)
 
     def _on_gap_error(self, event):
@@ -815,9 +724,9 @@ class KaraokeApp:
 
     def _playback_error(self, song: dict, msg: str):
         # Up to two retries with a fresh link before skipping.
-        if self.song_retries < MAX_RETRIES:
+        if self.song_retries < cfg.MAX_RETRIES:
             self.song_retries += 1
-            self.status_var.set(f"Retry {self.song_retries}/{MAX_RETRIES}: {song['title']}")
+            self.status_var.set(f"Retry {self.song_retries}/{cfg.MAX_RETRIES}: {song['title']}")
             self.root.after(500, lambda: self._attempt_song(song))
             return
         self.status_var.set(f"Error playing '{song['title']}': {msg} — skipping")

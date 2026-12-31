@@ -67,13 +67,22 @@ Space, N and F are ignored while typing in the search box.
 ## File Structure
 
 ```
-karaoke/
-├── karaoke.py          # main application
-├── karaoke_v0.py       # V0 — original version (backup)
+karapaoke/
+├── karaoke.py          # Tkinter app: window, queue, 3 VLC players
+│                       #   (song / background music / gap clip), captions,
+│                       #   shortcuts, history & favorites
+├── ktv_settings.py     # Shared settings — edit here to change BGM lists,
+│                       #   gap clips, captions, buffer/retries/timings
+├── ktv_media.py        # Shared YouTube + VLC helpers: find/load VLC,
+│                       #   search, H.264 stream extraction, playlist tracks
 ├── karaoke_data.json   # Auto-created — history & favorites
 ├── requirements.txt    # yt-dlp, python-vlc
 └── README.md           # This file
 ```
+
+`karaoke.py` imports `ktv_settings.py` and `ktv_media.py`; keep all three
+`.py` files in the same folder. To change the background playlist, gap-clip
+video, captions or timings, edit **`ktv_settings.py`** only.
 
 ## Troubleshooting
 
