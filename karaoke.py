@@ -76,8 +76,7 @@ class KaraokeApp:
         # any play() — otherwise VLC opens a separate top-level window.
         self.root.update_idletasks()
         self.root.update()
-        for _p in (self.player, self.bg_player, self.gap_player):
-            _p.set_hwnd(self.video_frame.winfo_id())
+        self._bind_surfaces()
         self._set_caption(cfg.CAPTION_BEFORE_FIRST)
         self.root.after(500, self._start_background)
         self.root.after(1500, self._preload_gap_clip)
@@ -264,9 +263,18 @@ class KaraokeApp:
         self._refresh_favorites_view()
 
     def _build_right_panel(self, parent: ttk.Frame):
-        # Video frame
+        # Video area: three stacked surfaces, one per VLC player
+        # (song / background / gap). Sharing one hwnd among players made
+        # VLC open its own top-level window; each player gets its own
+        # surface and we tkraise() the active one.
         self.video_frame = tk.Frame(parent, bg="black", relief=tk.SUNKEN, borderwidth=2)
         self.video_frame.pack(fill=tk.BOTH, expand=True, padx=5, pady=5)
+        self.song_surface = tk.Frame(self.video_frame, bg="black")
+        self.bgm_surface = tk.Frame(self.video_frame, bg="black")
+        self.gap_surface = tk.Frame(self.video_frame, bg="black")
+        for surf in (self.song_surface, self.bgm_surface, self.gap_surface):
+            surf.place(x=0, y=0, relwidth=1, relheight=1)
+        self.bgm_surface.tkraise()
 
         self.idle_label = tk.Label(
             self.video_frame,
@@ -363,9 +371,23 @@ class KaraokeApp:
         self.root.attributes("-fullscreen", False)
         self._rebind_hwnd()
 
+    def _surface_for(self, player):
+        return {id(self.player): self.song_surface,
+                id(self.bg_player): self.bgm_surface,
+                id(self.gap_player): self.gap_surface}[id(player)]
+
+    def _bind_surfaces(self):
+        self.root.update_idletasks()
+        for player in (self.player, self.bg_player, self.gap_player):
+            player.set_hwnd(self._surface_for(player).winfo_id())
+
+    def _raise_surface(self, player):
+        self._surface_for(player).tkraise()
+        if hasattr(self, "caption_label"):
+            self.caption_label.lift()
+
     def _rebind_hwnd(self):
-        self.root.after(100, lambda: [p.set_hwnd(self.video_frame.winfo_id())
-                                       for p in (self.player, self.bg_player, self.gap_player)])
+        self.root.after(100, self._bind_surfaces)
 
     def _set_caption(self, text: str):
         if hasattr(self, "caption_label"):
@@ -550,14 +572,15 @@ class KaraokeApp:
         if start_ms:
             media.add_option(f":start-time={start_ms / 1000:.1f}")
         self.root.update_idletasks()
-        player.set_hwnd(self.video_frame.winfo_id())
+        player.set_hwnd(self._surface_for(player).winfo_id())
+        self._raise_surface(player)
         player.set_media(media)
         player.play()
         # Volume/mute set before playback starts are silently dropped
         # (no audio output yet) — set after play() and re-assert shortly.
         self._assert_audio(player)
         self.root.after(600, lambda: self._assert_audio(player))
-        self.root.after(300, lambda: player.set_hwnd(self.video_frame.winfo_id()))
+        self.root.after(300, lambda: player.set_hwnd(self._surface_for(player).winfo_id()))
 
     def _assert_audio(self, player):
         if player is self.gap_player and self.mode != "gap":
@@ -629,7 +652,8 @@ class KaraokeApp:
         self.skip_btn.config(state=tk.DISABLED)
         self.fav_btn.config(state=tk.DISABLED)
         if self.bg_player.get_state() == vlc.State.Paused:
-            self.bg_player.set_hwnd(self.video_frame.winfo_id())
+            self.bg_player.set_hwnd(self.bgm_surface.winfo_id())
+            self._raise_surface(self.bg_player)
             self.bg_player.play()  # resumes at the paused position
             self._assert_audio(self.bg_player)
         elif self.bg_player.get_state() not in (vlc.State.Playing, vlc.State.Opening, vlc.State.Buffering):
@@ -656,7 +680,7 @@ class KaraokeApp:
             if audio_url:
                 media.add_option(f":input-slave={audio_url}")
             self.root.update_idletasks()
-            self.gap_player.set_hwnd(self.video_frame.winfo_id())
+            self.gap_player.set_hwnd(self.gap_surface.winfo_id())
             self.gap_player.set_media(media)
             self.gap_player.play()
             self.gap_player.audio_set_mute(True)
@@ -676,7 +700,8 @@ class KaraokeApp:
         pre = self.gap_preload
         self.gap_preload = None
         if pre and pre.get("ready"):
-            self.gap_player.set_hwnd(self.video_frame.winfo_id())
+            self.gap_player.set_hwnd(self.gap_surface.winfo_id())
+            self._raise_surface(self.gap_player)
             self.gap_player.audio_set_mute(False)
             self.gap_player.audio_set_volume(self.volume_var.get())
             if self.gap_player.get_state() == vlc.State.Paused:
