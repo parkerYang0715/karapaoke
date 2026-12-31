@@ -1,9 +1,11 @@
-"""Karaoke Player V1.0 — Desktop karaoke with YouTube search, VLC playback, history & favorites."""
+"""Karaoke Player V1.1 — YouTube karaoke with background music, gap clips, history & favorites."""
 
 import ctypes
 import json
 import os
 import platform
+import random
+import re
 import struct
 import sys
 import threading
@@ -59,6 +61,25 @@ except (FileNotFoundError, OSError) as exc:
 import yt_dlp
 
 HISTORY_MAX = 100
+BG_PLAYLIST_URL = "https://youtube.com/playlist?list=PLcZqaKFEWUQJDO3-7YzmzO5NdnAjkSIsH"
+GAP_CLIP_URL = "https://www.youtube.com/watch?v=Cvxu9yd_-YY"
+GAP_CLIP_SECONDS = 10
+MAX_RETRIES = 2
+# Prefer H.264 (avc1) for VLC compatibility; fall back to any codec.
+FORMAT_SELECTOR = (
+    "bestvideo[vcodec^=avc1][height<=720]+bestaudio/"
+    "best[vcodec^=avc1][height<=720]/"
+    "bestvideo[height<=720]+bestaudio/best[height<=720]/best"
+)
+_TITLE_NOISE = re.compile(r"(?i)\b(?:ktv|karaoke)\b|伴唱")
+
+
+def clean_title(title: str) -> str:
+    """Strip KTV / 伴唱 / karaoke (case-insensitive) from a song name."""
+    cleaned = _TITLE_NOISE.sub("", title or "")
+    cleaned = re.sub(r"[\[\(【（]\s*[\]\)】）]", "", cleaned)
+    cleaned = re.sub(r"\s{2,}", " ", cleaned).strip(" -|·")
+    return cleaned or (title or "Unknown").strip()
 
 
 class KaraokeApp:
@@ -73,21 +94,45 @@ class KaraokeApp:
         self.search_results: list[dict] = []
         self.is_playing = False
         self.current_song: dict | None = None
+        self.mode = "bg"  # bg | song | gap
+        self.ever_ordered = False
+        self.bg_turn = "playlist"  # alternates playlist <-> single
+        self.bg_current: dict | None = None
+        self.playlist_cache: list[dict] = []
+        self.gap_preload: dict | None = None
+        self.gap_timer = None
+        self.song_retries = 0
+        self.fullscreen = False
 
         # Persistent data
         self.history: list[dict] = []
         self.favorites: list[dict] = []
         self._load_data()
 
-        # VLC
-        self.vlc_instance = vlc.Instance("--no-xlib")
+        # VLC: three separate players/instances (own audio outputs).
+        # 2-second network buffer for reliability.
+        vlc_args = ["--no-xlib", "--network-caching=2000"]
+        self.vlc_instance = vlc.Instance(*vlc_args)
         self.player = self.vlc_instance.media_player_new()
+        self.bg_instance = vlc.Instance(*vlc_args)
+        self.bg_player = self.bg_instance.media_player_new()
+        self.gap_instance = vlc.Instance(*vlc_args)
+        self.gap_player = self.gap_instance.media_player_new()
 
-        events = self.player.event_manager()
-        events.event_attach(vlc.EventType.MediaPlayerEndReached, self._on_song_end)
+        self.player.event_manager().event_attach(
+            vlc.EventType.MediaPlayerEndReached, self._on_song_end)
+        self.player.event_manager().event_attach(
+            vlc.EventType.MediaPlayerEncounteredError, self._on_song_error)
+        self.bg_player.event_manager().event_attach(
+            vlc.EventType.MediaPlayerEndReached, self._on_bg_end)
+        self.gap_player.event_manager().event_attach(
+            vlc.EventType.MediaPlayerEncounteredError, self._on_gap_error)
 
         self._build_ui()
         self._bind_keys()
+        self._set_caption("請點歌")
+        self.root.after(500, self._start_background)
+        self.root.after(1500, self._preload_gap_clip)
 
     # ── Data persistence ────────────────────────────────────────────────
 
@@ -103,12 +148,16 @@ class KaraokeApp:
                 data = json.load(f)
             self.history = data.get("history", [])
             self.favorites = data.get("favorites", [])
+            for entry in self.history + self.favorites:
+                entry["title"] = clean_title(entry.get("title", "Unknown"))
         except (json.JSONDecodeError, OSError):
             self.history = []
             self.favorites = []
 
     def _save_data(self):
         path = self._data_path()
+        for entry in self.history + self.favorites:
+            entry["title"] = clean_title(entry.get("title", "Unknown"))
         data = {"history": self.history, "favorites": self.favorites}
         try:
             with open(path, "w", encoding="utf-8") as f:
@@ -118,7 +167,7 @@ class KaraokeApp:
 
     def _add_to_history(self, song: dict):
         entry = {
-            "title": song.get("title", "Unknown"),
+            "title": clean_title(song.get("title", "Unknown")),
             "url": song.get("url", ""),
             "duration": song.get("duration"),
             "channel": song.get("channel", ""),
@@ -133,7 +182,7 @@ class KaraokeApp:
         if self._is_favorite(song.get("url", "")):
             return
         entry = {
-            "title": song.get("title", "Unknown"),
+            "title": clean_title(song.get("title", "Unknown")),
             "url": song.get("url", ""),
             "duration": song.get("duration"),
             "channel": song.get("channel", ""),
@@ -273,12 +322,16 @@ class KaraokeApp:
 
         self.idle_label = tk.Label(
             self.video_frame,
-            text="🎤 Search for a song and add it to the queue to start!",
+            text="請點歌",
             font=("Segoe UI", 16),
             bg="black",
             fg="white",
         )
         self.idle_label.place(relx=0.5, rely=0.5, anchor=tk.CENTER)
+        self.caption_label = tk.Label(
+            self.video_frame, text="", font=("Segoe UI", 20, "bold"),
+            bg="black", fg="yellow")
+        self.caption_label.place(relx=0.5, rely=0.92, anchor=tk.CENTER)
 
         # Controls bar
         controls = ttk.Frame(parent)
@@ -335,11 +388,36 @@ class KaraokeApp:
 
     def _bind_keys(self):
         self.search_entry.bind("<Return>", lambda e: self._on_search())
-        self.root.bind("<space>", lambda e: self._toggle_pause() if self.is_playing or self.player.get_state() == vlc.State.Paused else None)
-        self.root.bind("n", lambda e: self._skip())
-        self.root.bind("N", lambda e: self._skip())
-        self.root.bind("f", lambda e: self._favorite_current())
-        self.root.bind("F", lambda e: self._favorite_current())
+
+        def guarded(fn):
+            def handler(event):
+                # Space/N/F are ignored while typing in the search box.
+                if self.root.focus_get() is self.search_entry:
+                    return
+                fn()
+            return handler
+
+        self.root.bind("<space>", guarded(self._toggle_pause))
+        self.root.bind("n", guarded(self._skip))
+        self.root.bind("N", guarded(self._skip))
+        self.root.bind("f", guarded(self._favorite_current))
+        self.root.bind("F", guarded(self._favorite_current))
+        self.root.bind("<F11>", lambda e: self._toggle_fullscreen())
+        self.root.bind("<Escape>", lambda e: self._exit_fullscreen())
+
+    def _toggle_fullscreen(self):
+        self.fullscreen = not self.fullscreen
+        self.root.attributes("-fullscreen", self.fullscreen)
+
+    def _exit_fullscreen(self):
+        self.fullscreen = False
+        self.root.attributes("-fullscreen", False)
+
+    def _set_caption(self, text: str):
+        if hasattr(self, "caption_label"):
+            self.caption_label.config(text=text)
+            if text:
+                self.caption_label.lift()
 
     # ── Search ──────────────────────────────────────────────────────────
 
@@ -367,7 +445,7 @@ class KaraokeApp:
                 for e in entries:
                     if e:
                         results.append({
-                            "title": e.get("title", "Unknown"),
+                            "title": clean_title(e.get("title", "Unknown")),
                             "url": e.get("url") or e.get("webpage_url") or f"https://www.youtube.com/watch?v={e.get('id', '')}",
                             "duration": e.get("duration"),
                             "channel": e.get("channel") or e.get("uploader") or "",
@@ -425,11 +503,18 @@ class KaraokeApp:
         self._enqueue(song)
 
     def _enqueue(self, song: dict):
+        song = dict(song)
+        song["title"] = clean_title(song.get("title", "Unknown"))
+        self.ever_ordered = True
         self.queue.append(song)
         self._refresh_queue_view()
         self.status_var.set(f"Added: {song['title']}")
-        if not self.is_playing and self.current_song is None:
+        if self.mode == "bg":
+            # Queued song only pauses background music (exact spot kept).
+            self._pause_background()
             self._play_next()
+        elif self.mode == "gap" and self.queue:
+            self._set_caption(f"下一首: {self.queue[0]['title']}")
 
     def _remove_from_queue(self):
         sel = self.queue_tree.selection()
@@ -510,69 +595,214 @@ class KaraokeApp:
         self._remove_from_favorites_by_url(removed.get("url", ""))
         self.status_var.set(f"Removed from favorites: {removed['title']}")
 
-    # ── Playback ────────────────────────────────────────────────────────
+    # ── Stream extraction (fresh link every play, H.264 preferred) ─────
+
+    def _extract_stream(self, url: str, on_ok, on_err):
+        """Re-extract a fresh stream URL each time; never cache URLs."""
+        def work():
+            ydl_opts = {"quiet": True, "no_warnings": True,
+                        "format": FORMAT_SELECTOR, "skip_download": True}
+            try:
+                with yt_dlp.YoutubeDL(ydl_opts) as ydl:
+                    info = ydl.extract_info(url, download=False)
+                video_url = audio_url = None
+                formats = info.get("requested_formats")
+                if formats and len(formats) >= 2:
+                    video_url, audio_url = formats[0].get("url"), formats[1].get("url")
+                elif formats:
+                    video_url = formats[0].get("url")
+                else:
+                    video_url = info.get("url")
+                if not video_url:
+                    raise RuntimeError("Could not extract stream URL")
+                self.root.after(0, lambda: on_ok(video_url, audio_url, info))
+            except Exception as exc:
+                self.root.after(0, lambda: on_err(str(exc)))
+        threading.Thread(target=work, daemon=True).start()
+
+    def _play_on(self, player, instance, video_url, audio_url=None, start_ms=None):
+        media = instance.media_new(video_url)
+        media.add_option(":network-caching=2000")
+        if audio_url:
+            media.add_option(f":input-slave={audio_url}")
+        if start_ms:
+            media.add_option(f":start-time={start_ms / 1000:.1f}")
+        player.set_media(media)
+        player.set_hwnd(self.video_frame.winfo_id())
+        player.audio_set_volume(self.volume_var.get())
+        player.play()
+
+    # ── Background music ────────────────────────────────────────────────
+    # Alternates turns: one random song from BG_PLAYLIST_URL, then one
+    # random "single" from favorites+history (falls back to the playlist
+    # when that pool is empty), and so on.
+
+    def _start_background(self):
+        if self.mode != "bg":
+            return
+        turn, self.bg_turn = self.bg_turn, ("single" if self.bg_turn == "playlist" else "playlist")
+        if turn == "single":
+            pool, seen = [], set()
+            for e in self.favorites + self.history:
+                if e.get("url") and e["url"] not in seen:
+                    seen.add(e["url"]); pool.append(e)
+            if pool:
+                self._play_background(random.choice(pool))
+                return
+        self._play_background_from_playlist()
+
+    def _play_background_from_playlist(self):
+        def pick(entries):
+            if entries and self.mode == "bg":
+                self._play_background(random.choice(entries))
+        if self.playlist_cache:
+            pick(self.playlist_cache); return
+        def work():
+            try:
+                with yt_dlp.YoutubeDL({"quiet": True, "no_warnings": True,
+                                       "extract_flat": True, "skip_download": True}) as ydl:
+                    info = ydl.extract_info(BG_PLAYLIST_URL, download=False)
+                entries = [{"title": clean_title(e.get("title", "Unknown")),
+                            "url": e.get("url") or f"https://www.youtube.com/watch?v={e.get('id','')}",
+                            "duration": e.get("duration"), "channel": e.get("channel") or ""}
+                           for e in (info.get("entries") or []) if e]
+                self.playlist_cache = entries
+                self.root.after(0, lambda: pick(entries))
+            except Exception as exc:
+                self.root.after(0, lambda: self.status_var.set(f"Background playlist error: {exc}"))
+        threading.Thread(target=work, daemon=True).start()
+
+    def _play_background(self, song: dict):
+        if self.mode != "bg":
+            return
+        self.bg_current = song
+        self.now_playing_var.set(f"🎵 背景音樂: {song['title']}")
+        self._set_caption("請點歌" if not self.ever_ordered else "沒歌啦")
+        self._extract_stream(
+            song["url"],
+            lambda v, a, info: self.mode == "bg" and self._play_on(self.bg_player, self.bg_instance, v, a),
+            lambda msg: self.root.after(1000, self._start_background))
+
+    def _pause_background(self):
+        # Pause (never stop) so resume continues from the exact same spot.
+        if self.bg_player.get_state() == vlc.State.Playing:
+            self.bg_player.pause()
+
+    def _resume_background(self):
+        self.mode = "bg"
+        self.is_playing = False
+        self.current_song = None
+        self.now_playing_var.set(
+            f"🎵 背景音樂: {self.bg_current['title']}" if self.bg_current else "Nothing playing")
+        self._set_caption("請點歌" if not self.ever_ordered else "沒歌啦")
+        self.pause_btn.config(state=tk.NORMAL, text="⏸ Pause")
+        self.skip_btn.config(state=tk.DISABLED)
+        self.fav_btn.config(state=tk.DISABLED)
+        if self.bg_player.get_state() == vlc.State.Paused:
+            self.bg_player.set_hwnd(self.video_frame.winfo_id())
+            self.bg_player.play()  # resumes at the paused position
+        elif self.bg_player.get_state() not in (vlc.State.Playing, vlc.State.Opening, vlc.State.Buffering):
+            self._start_background()
+
+    def _on_bg_end(self, event):
+        self.root.after(0, lambda: self.mode == "bg" and self._start_background())
+
+    # ── Gap clip (between songs) ────────────────────────────────────────
+
+    def _preload_gap_clip(self):
+        """Silently preload a random 10s gap clip on its own player."""
+        if self.gap_preload and self.gap_preload.get("ready"):
+            return
+        def ok(video_url, audio_url, info):
+            duration = info.get("duration") or 60
+            start = random.uniform(0, max(0, duration - GAP_CLIP_SECONDS - 1))
+            self.gap_preload = {"video_url": video_url, "audio_url": audio_url,
+                                "start_ms": int(start * 1000), "ready": True}
+            # Buffer it muted/paused so it starts instantly later.
+            media = self.gap_instance.media_new(video_url)
+            media.add_option(":network-caching=2000")
+            media.add_option(f":start-time={start:.1f}")
+            if audio_url:
+                media.add_option(f":input-slave={audio_url}")
+            self.gap_player.set_media(media)
+            self.gap_player.audio_set_mute(True)
+            self.gap_player.play()
+            self.root.after(800, self._pause_gap_preload)
+        self._extract_stream(GAP_CLIP_URL, ok, lambda msg: None)
+
+    def _pause_gap_preload(self):
+        if self.mode != "gap" and self.gap_player.get_state() == vlc.State.Playing:
+            self.gap_player.pause()
+
+    def _play_gap_clip(self):
+        """Play the preloaded random 10s clip with 下一首 caption."""
+        self.mode = "gap"
+        nxt = self.queue[0]["title"] if self.queue else ""
+        self._set_caption(f"下一首: {nxt}")
+        self.now_playing_var.set(f"下一首: {nxt}")
+        pre = self.gap_preload
+        self.gap_preload = None
+        if pre and pre.get("ready"):
+            self.gap_player.set_hwnd(self.video_frame.winfo_id())
+            self.gap_player.audio_set_mute(False)
+            self.gap_player.audio_set_volume(self.volume_var.get())
+            if self.gap_player.get_state() == vlc.State.Paused:
+                self.gap_player.play()
+            else:
+                self._play_on(self.gap_player, self.gap_instance,
+                              pre["video_url"], pre["audio_url"], pre["start_ms"])
+        else:
+            # Not preloaded: extract fresh now; bg music fills any silence.
+            self._extract_stream(
+                GAP_CLIP_URL,
+                lambda v, a, info: self.mode == "gap" and self._play_on(
+                    self.gap_player, self.gap_instance, v, a,
+                    int(random.uniform(0, max(0, (info.get("duration") or 60) - 11)) * 1000)),
+                lambda msg: self._gap_audio_failed())
+        self.gap_timer = self.root.after(GAP_CLIP_SECONDS * 1000, self._end_gap_clip)
+        self.root.after(500, self._preload_gap_clip)
+
+    def _on_gap_error(self, event):
+        self.root.after(0, self._gap_audio_failed)
+
+    def _gap_audio_failed(self):
+        # Clip sound failed: background music fills in during the clip.
+        if self.mode == "gap" and self.bg_player.get_state() == vlc.State.Paused:
+            self.status_var.set("Gap clip audio failed — background music filling in")
+            self.bg_player.play()
+
+    def _end_gap_clip(self):
+        if self.mode != "gap":
+            return
+        self.gap_player.stop()
+        self._pause_background()  # in case it filled in
+        self._set_caption("")
+        self._play_next()
+
+    # ── Queued songs ────────────────────────────────────────────────────
 
     def _play_next(self):
         if not self.queue:
-            self.is_playing = False
-            self.current_song = None
-            self.now_playing_var.set("Nothing playing")
-            self.pause_btn.config(state=tk.DISABLED)
-            self.skip_btn.config(state=tk.DISABLED)
-            self.fav_btn.config(state=tk.DISABLED)
-            self.idle_label.place(relx=0.5, rely=0.5, anchor=tk.CENTER)
-            self.status_var.set("Queue empty — add more songs!")
+            self._resume_background()
             return
-
         song = self.queue.pop(0)
         self._refresh_queue_view()
+        self.mode = "song"
         self.current_song = song
+        self.song_retries = 0
+        self._set_caption("")
         self.now_playing_var.set(f"Loading: {song['title']}")
-        self.status_var.set(f"Extracting stream URL for: {song['title']}")
+        self._attempt_song(song)
 
-        def extract_and_play():
-            ydl_opts = {
-                "quiet": True,
-                "no_warnings": True,
-                "format": "bestvideo[height<=720]+bestaudio/best[height<=720]/best",
-                "skip_download": True,
-            }
-            try:
-                with yt_dlp.YoutubeDL(ydl_opts) as ydl:
-                    info = ydl.extract_info(song["url"], download=False)
-                    video_url = None
-                    audio_url = None
-
-                    formats = info.get("requested_formats")
-                    if formats and len(formats) >= 2:
-                        video_url = formats[0].get("url")
-                        audio_url = formats[1].get("url")
-                    elif formats and len(formats) == 1:
-                        video_url = formats[0].get("url")
-                    else:
-                        video_url = info.get("url")
-
-                    if not video_url:
-                        raise RuntimeError("Could not extract stream URL")
-                self.root.after(0, lambda: self._start_vlc_playback(video_url, song, audio_url))
-            except Exception as exc:
-                self.root.after(0, lambda: self._playback_error(song, str(exc)))
-
-        threading.Thread(target=extract_and_play, daemon=True).start()
+    def _attempt_song(self, song: dict):
+        self._extract_stream(
+            song["url"],
+            lambda v, a, info: self._start_vlc_playback(v, song, a),
+            lambda msg: self._playback_error(song, msg))
 
     def _start_vlc_playback(self, stream_url: str, song: dict, audio_url: str | None = None):
         self.idle_label.place_forget()
-
-        media = self.vlc_instance.media_new(stream_url)
-        if audio_url:
-            media.add_option(f":input-slave={audio_url}")
-        self.player.set_media(media)
-        handle = self.video_frame.winfo_id()
-        self.player.set_hwnd(handle)
-
-        self.player.audio_set_volume(self.volume_var.get())
-        self.player.play()
-
+        self._play_on(self.player, self.vlc_instance, stream_url, audio_url)
         self.is_playing = True
         self.current_song = song
         self.now_playing_var.set(f"♪ {song['title']}")
@@ -580,48 +810,70 @@ class KaraokeApp:
         self.skip_btn.config(state=tk.NORMAL)
         self.fav_btn.config(state=tk.NORMAL)
         self.status_var.set(f"Now playing: {song['title']}")
-
-        # Record in history
         self._add_to_history(song)
+        self._preload_gap_clip()
 
     def _playback_error(self, song: dict, msg: str):
-        self.status_var.set(f"Error playing '{song['title']}': {msg}")
+        # Up to two retries with a fresh link before skipping.
+        if self.song_retries < MAX_RETRIES:
+            self.song_retries += 1
+            self.status_var.set(f"Retry {self.song_retries}/{MAX_RETRIES}: {song['title']}")
+            self.root.after(500, lambda: self._attempt_song(song))
+            return
+        self.status_var.set(f"Error playing '{song['title']}': {msg} — skipping")
         self.current_song = None
         self.is_playing = False
-        self.root.after(500, self._play_next)
+        self.root.after(500, self._after_song)
+
+    def _on_song_error(self, event):
+        self.root.after(0, lambda: self.current_song and
+                        self._playback_error(self.current_song, "VLC playback error"))
+
+    def _after_song(self):
+        """Song finished/skipped/failed: gap clip if more queued, else bg."""
+        self.is_playing = False
+        self.current_song = None
+        if self.queue:
+            self._play_gap_clip()
+        else:
+            self._resume_background()
 
     def _on_song_end(self, event):
-        self.root.after(0, self._on_song_end_main)
-
-    def _on_song_end_main(self):
-        self.is_playing = False
-        self.current_song = None
-        self._play_next()
+        self.root.after(0, self._after_song)
 
     # ── Controls ────────────────────────────────────────────────────────
 
+    def _active_player(self):
+        return {"song": self.player, "gap": self.gap_player}.get(self.mode, self.bg_player)
+
     def _toggle_pause(self):
-        state = self.player.get_state()
+        player = self._active_player()
+        state = player.get_state()
         if state == vlc.State.Playing:
-            self.player.pause()
+            player.pause()
             self.pause_btn.config(text="▶ Resume")
             self.status_var.set("Paused")
         elif state == vlc.State.Paused:
-            self.player.pause()
+            player.play()
             self.pause_btn.config(text="⏸ Pause")
-            self.status_var.set(f"Now playing: {self.current_song['title']}" if self.current_song else "Playing")
+            self.status_var.set("Playing")
 
     def _skip(self):
-        if self.current_song is None and not self.queue:
-            return
-        self.player.stop()
-        self.is_playing = False
-        self.current_song = None
-        self._play_next()
+        if self.mode == "gap":
+            if self.gap_timer:
+                self.root.after_cancel(self.gap_timer)
+            self.gap_player.stop()
+            self._pause_background()
+            self._set_caption("")
+            self._play_next()
+        elif self.mode == "song":
+            self.player.stop()
+            self._after_song()
 
     def _on_volume_change(self, val):
         vol = int(float(val))
-        self.player.audio_set_volume(vol)
+        for player in (self.player, self.bg_player, self.gap_player):
+            player.audio_set_volume(vol)
 
     # ── Helpers ─────────────────────────────────────────────────────────
 

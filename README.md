@@ -1,6 +1,6 @@
 # Karaoke Player
 
-A desktop karaoke system that uses YouTube as the video source. Search for karaoke/KTV versions of songs in any language, queue them up, and play them back with full video and lyrics on screen.
+A desktop karaoke system that uses YouTube as the video source. Search for karaoke versions of songs in any language, queue them up, and play them back with full video and lyrics on screen.
 
 ## Prerequisites
 
@@ -27,6 +27,24 @@ py -3.11 karaoke.py
 4. The first song added will start playing automatically.
 5. Add more songs at any time — they'll play in order after the current song finishes.
 
+## Background music, gap clips & captions
+
+- When no queued song is playing, **background music** plays automatically. It alternates turns: one random song from the [background playlist](https://youtube.com/playlist?list=PLcZqaKFEWUQJDO3-7YzmzO5NdnAjkSIsH), then one random "single" drawn from your favorites + history (falling back to the playlist when that pool is empty), and so on.
+- Ordering a song only **pauses** the background music. When the queue empties, it **resumes from the exact same spot** (separate VLC player, paused — never stopped).
+- **Between queued songs**, a random 10-second clip from [this video](https://www.youtube.com/watch?v=Cvxu9yd_-YY) plays with a `下一首: <next song>` caption. The clip is preloaded silently ahead of time on its own player/audio output; if its sound fails, the background music fills in.
+- Captions: `請點歌` before the first song is ordered, then `沒歌啦` whenever the queue is empty.
+
+## Reliability
+
+- Prefers **H.264 (avc1)** streams for VLC compatibility, with a **2-second** network buffer.
+- A **fresh stream link** is extracted on every play (no cached URLs).
+- A failing song is retried up to **two times** before being skipped.
+
+## Song names & data
+
+- `KTV`, `伴唱` and `karaoke` (case-insensitive) are stripped from song names everywhere they are displayed or saved.
+- History and favorites persist to `karaoke_data.json` in the same folder. Delete it to reset.
+
 ## Controls
 
 | Action | Button | Keyboard |
@@ -35,19 +53,22 @@ py -3.11 karaoke.py
 | Pause / Resume | Click Pause | **Space** |
 | Skip to next | Click Skip | **N** |
 | Favorite current song | Click ★ Fav | **F** |
+| Fullscreen toggle | — | **F11** |
+| Exit fullscreen | — | **Esc** |
 | Queue management | Remove / ▲ Up / ▼ Down buttons | — |
+
+Space, N and F are ignored while typing in the search box.
 
 ## History & Favorites
 
 - **History** tab — automatically records every song you play (up to 100 most recent). Double-click or click "Add to Queue" to replay. Click "★ Favorite" to save it.
 - **★ Favorites** tab — your saved songs, persisted across sessions. Click "Add to Queue" to play, "Remove" to unfavorite.
-- Data is stored in `karaoke_data.json` in the same folder. Delete this file to reset history and favorites.
 
 ## File Structure
 
 ```
 karaoke/
-├── karaoke.py          # V1.0 — main application
+├── karaoke.py          # main application
 ├── karaoke_v0.py       # V0 — original version (backup)
 ├── karaoke_data.json   # Auto-created — history & favorites
 ├── requirements.txt    # yt-dlp, python-vlc
