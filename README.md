@@ -8,17 +8,47 @@ A desktop karaoke system that uses YouTube as the video source. Search for karao
 2. **VLC Media Player (64-bit)** — https://www.videolan.org/vlc/
    - Make sure VLC architecture matches your Python (both 64-bit or both 32-bit).
 
+## Get the code on Windows (PowerShell)
+
+### Option A — Git (recommended, easy to update later)
+
+Needs [Git for Windows](https://git-scm.com/download/win). If you don't have
+it, install it with winget, then **close and reopen PowerShell** so `git` is
+on your PATH:
+
+```powershell
+winget install -e --id Git.Git
+```
+
+Then clone the repo:
+
+```powershell
+git clone https://github.com/parkerYang0715/karapaoke.git
+cd karapaoke
+```
+
+To get future updates, run `git pull` inside the `karapaoke` folder.
+
+### Option B — No Git, download the ZIP
+
+```powershell
+Invoke-WebRequest https://github.com/parkerYang0715/karapaoke/archive/refs/heads/main.zip -OutFile karapaoke.zip
+Expand-Archive karapaoke.zip
+cd karapaoke\karapaoke-main
+```
+
 ## Setup
 
-```bash
-cd karaoke
+From inside the project folder (the one containing `karaoke.py`):
+
+```powershell
 pip install -r requirements.txt
 ```
 
 ## Usage
 
-```bash
-py -3.11 karaoke.py
+```powershell
+py karaoke.py
 ```
 
 1. Type a song name in the search box and press **Enter** (or click **Search**).
