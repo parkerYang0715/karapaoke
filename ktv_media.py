@@ -67,7 +67,17 @@ def load_vlc():
 
 # ── YouTube (yt-dlp) ──────────────────────────────────────────────────
 
-_QUIET = {"quiet": True, "no_warnings": True, "skip_download": True}
+class _SilentLogger:
+    """Swallow yt-dlp console noise (DRM / format-unavailable during
+    client attempts is an expected, handled failure)."""
+    def debug(self, msg): pass
+    def info(self, msg): pass
+    def warning(self, msg): pass
+    def error(self, msg): pass
+
+
+_QUIET = {"quiet": True, "no_warnings": True, "skip_download": True,
+          "logger": _SilentLogger(), "ignoreerrors": False}
 
 
 def search_youtube(query: str, count: int = 10) -> list[dict]:
@@ -94,12 +104,15 @@ def _url_opens(url: str) -> bool:
     """
     if not url:
         return False
+    # Probe exactly as VLC fetches: open-ended Range. A bounded
+    # bytes=0-1023 probe passes android_vr itag-18 URLs that then
+    # 403 on VLC's unbounded GET (verified 2026-12-31).
     req = urllib.request.Request(
-        url, headers={"Range": "bytes=0-1023",
+        url, headers={"Range": "bytes=0-",
                       "User-Agent": cfg.VLC_USER_AGENT})
     try:
         with urllib.request.urlopen(req, timeout=10) as resp:
-            return resp.status in (200, 206)
+            return resp.status in (200, 206) and bool(resp.read(65536))
     except Exception:
         return False
 

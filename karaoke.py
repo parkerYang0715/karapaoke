@@ -75,7 +75,7 @@ class KaraokeApp:
         # Gap clip: own VLC instance starting at volume 0 (own audio
         # output), so a preloaded clip can never be heard before the
         # transition actually starts it at slider volume.
-        self.gap_instance = vlc.Instance(*cfg.VLC_ARGS, "--volume=0")
+        self.gap_instance = vlc.Instance(*cfg.VLC_ARGS)  # muted after play
         self.gap_player = self.gap_instance.media_player_new()
 
         self.player.event_manager().event_attach(
@@ -852,8 +852,8 @@ class KaraokeApp:
                             start: float | None):
         if token != self._bgm_token or not self.bgm_active:
             return  # superseded, or a song started meanwhile
-        self._bgm_failures = 0
         self._bgm_loaded = True
+        self.root.after(5000, lambda: self._bgm_confirm_playing(token))
         self._bgm_title = f"[{track.get('label', 'BGM')}] {clean_title(title)}"
         self._load_media(self.bgm_player, self.bgm_surface,
                          video_url, audio_url, start, track.get("end"))
@@ -865,6 +865,15 @@ class KaraokeApp:
                 self._show_over_bgm(self._bgm_overlay_text)
             if self.current_song is None:
                 self.now_playing_var.set(f"🎵 BGM: {self._bgm_title}")
+
+    def _bgm_confirm_playing(self, token: int):
+        # Only a track that actually plays for a while clears the
+        # failure count; resetting on load made 403s loop forever.
+        if token == self._bgm_token and self._bgm_loaded and \
+                self.bgm_player.get_state() == vlc.State.Playing:
+            self._bgm_failures = 0
+            track = self._current_bgm()
+            track.pop("_retried", None)
 
     def _show_bgm_foreground(self):
         # Nothing queued: keep 請點歌/沒歌啦 caption on the background MV
@@ -905,7 +914,8 @@ class KaraokeApp:
             self._bgm_track = track
             start = self._bgm_saved[1] if self._bgm_saved and \
                 self._bgm_saved[0] == track["url"] else None
-            self.root.after(cfg.BGM_RETRY_MS,
+            delay = min(cfg.BGM_RETRY_MS * 2 ** self._bgm_failures, 8000)
+            self.root.after(delay,
                             lambda: self._play_bgm_track(start, token))
             return
         if self._bgm_failures >= cfg.BGM_MAX_FAILURES:
@@ -923,8 +933,8 @@ class KaraokeApp:
         self._status(f"Background music error, trying next track: {msg}")
         self._bgm_saved = None
         self._advance_bgm()
-        self.root.after(cfg.BGM_RETRY_MS,
-                        lambda: self._play_bgm_track(None, token))
+        delay = min(cfg.BGM_RETRY_MS * 2 ** self._bgm_failures, 8000)
+        self.root.after(delay, lambda: self._play_bgm_track(None, token))
 
     # ── Gap clip / transition ───────────────────────────────────────────
     # Transition = gap period between two queued songs; gap = clip
@@ -933,6 +943,8 @@ class KaraokeApp:
     # player audible; last song goes straight back to BGM.
 
     def _prepare_gap_clip(self):
+        if getattr(self, "_gap_prepare_failures", 0) >= 3:
+            return  # give up; transition falls back to BGM
         if self.mode != "song":
             return  # never at startup/idle: only BGM audible there
         if self.gap_preload and self.gap_preload.get("ready"):
@@ -947,6 +959,9 @@ class KaraokeApp:
                 video_url, audio_url, _t = self._get_stream(section["source"])
                 duration = ktv_media.video_duration(section["source"]) or 60
             except Exception:
+                self._gap_prepare_failures = \
+                    getattr(self, "_gap_prepare_failures", 0) + 1
+                self._forget_stream(section["source"])
                 return
             lo = cfg.GAP_RANDOM_SKIP_START
             hi = max(lo, duration - cfg.GAP_RANDOM_SKIP_END - length)
@@ -1001,6 +1016,10 @@ class KaraokeApp:
                                                vlc.State.Stopped,
                                                vlc.State.Ended):
                 self.gap_preload = None
+                self._gap_prepare_failures = \
+                    getattr(self, "_gap_prepare_failures", 0) + 1
+                for sec in cfg.GAP_SECTIONS:
+                    self._forget_stream(sec["source"])
                 if self.mode == "song":
                     self._prepare_gap_clip()
                 return
@@ -1080,6 +1099,8 @@ class KaraokeApp:
         self._ui(self._gap_audio_failed)
 
     def _gap_audio_failed(self):
+        for sec in cfg.GAP_SECTIONS:
+            self._forget_stream(sec["source"])  # never retry same URL
         if self.mode == "gap":
             self._status("Gap clip failed — BGM transition fallback")
             self._transition_bgm_fallback()
@@ -1151,6 +1172,7 @@ class KaraokeApp:
             btn.config(state=tk.NORMAL)
         self._status(f"Now playing: {song['title']}")
         self._add_to_history(song)
+        self._gap_prepare_failures = 0
         self._prepare_gap_clip()
 
     def _playback_error(self, song: dict, msg: str):
@@ -1162,7 +1184,7 @@ class KaraokeApp:
             song["_retries"] = song.get("_retries", 0) + 1
             self.is_playing = False
             self._status(f"Retrying '{song['title']}'...")
-            self.root.after(cfg.SONG_RETRY_DELAY_MS,
+            self.root.after(cfg.SONG_RETRY_DELAY_MS * 2 ** (song['_retries'] - 1),
                             lambda: self._load_song(song)
                             if self.current_song is song else None)
             return
