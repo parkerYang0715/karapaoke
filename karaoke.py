@@ -265,12 +265,12 @@ class KaraokeApp:
 
     def _build_right_panel(self, parent: ttk.Frame):
         # Video frame
-        self.video_frame = ttk.Frame(parent, relief=tk.SUNKEN, borderwidth=2)
+        self.video_frame = tk.Frame(parent, bg="black", relief=tk.SUNKEN, borderwidth=2)
         self.video_frame.pack(fill=tk.BOTH, expand=True, padx=5, pady=5)
 
         self.idle_label = tk.Label(
             self.video_frame,
-            text=cfg.CAPTION_BEFORE_FIRST,
+            text="",  # caption_label shows 請點歌/沒歌啦 — no duplicate
             font=("Segoe UI", 16),
             bg="black",
             fg="white",
@@ -557,6 +557,7 @@ class KaraokeApp:
         # (no audio output yet) — set after play() and re-assert shortly.
         self._assert_audio(player)
         self.root.after(600, lambda: self._assert_audio(player))
+        self.root.after(300, lambda: player.set_hwnd(self.video_frame.winfo_id()))
 
     def _assert_audio(self, player):
         if player is self.gap_player and self.mode != "gap":
