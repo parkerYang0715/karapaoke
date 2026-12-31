@@ -79,7 +79,8 @@ FORMAT_SELECTOR = (
     "best[height<=720][acodec!=none]"
 )
 FORMAT_SELECTOR_SPLIT = (
-    "bestvideo[vcodec^=avc1][height<=720]+bestaudio/best"
+    "bv*[height<=720][vcodec^=avc1]+ba[ext=m4a]/bv*[height<=720][vcodec^=avc1]+ba"
+    "/bv*[height<=720]+ba/b[height<=720]/bv*+ba/b"
 )
 # YouTube clients to try, in order. The default client set can return
 # VISIONOS video-only URLs (itag 136) that VLC gets HTTP 403 on.

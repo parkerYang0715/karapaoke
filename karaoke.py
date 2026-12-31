@@ -616,8 +616,8 @@ class KaraokeApp:
         hit = self._stream_cache.get(url)
         if hit and time.time() - hit[0] < cfg.STREAM_CACHE_TTL_S:
             return hit[1]
-        video_url, audio_url, info = ktv_media.extract_stream(url)
-        result = (video_url, audio_url, info.get("title", "Unknown"))
+        video_url, audio_url, title = ktv_media.extract_stream(url)
+        result = (video_url, audio_url, title)
         self._stream_cache[url] = (time.time(), result)
         return result
 
