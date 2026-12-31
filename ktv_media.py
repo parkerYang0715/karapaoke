@@ -6,6 +6,7 @@ All network functions here are blocking — call them off the UI thread
 
 import os
 import struct
+import urllib.request
 
 import yt_dlp
 
@@ -67,26 +68,58 @@ def search_youtube(query: str, limit: int = 10) -> list[dict]:
     return [_entry_song(e) for e in (info.get("entries") or []) if e]
 
 
+def _url_opens(url: str) -> bool:
+    """True if VLC could open this stream URL (Range probe, VLC UA).
+
+    Some YouTube clients (e.g. VISIONOS itag 136) hand out URLs that
+    return HTTP 403 to VLC — reject those and try the next client.
+    """
+    if not url:
+        return False
+    req = urllib.request.Request(
+        url, headers={"Range": "bytes=0-1023",
+                      "User-Agent": cfg.VLC_USER_AGENT})
+    try:
+        with urllib.request.urlopen(req, timeout=10) as resp:
+            return resp.status in (200, 206)
+    except Exception:
+        return False
+
+
 def extract_stream(url: str):
     """Fresh playable (video_url, audio_url, info); H.264 preferred.
 
     Re-extract every play — stream links expire, never cache them.
+    Tries cfg.YT_CLIENT_ATTEMPTS in order (combined audio+video
+    first, avoiding VISIONOS URLs that 403 in VLC) and validates
+    each candidate URL before returning it.
     """
-    opts = {"quiet": True, "no_warnings": True,
-            "format": cfg.FORMAT_SELECTOR, "skip_download": True}
-    with yt_dlp.YoutubeDL(opts) as ydl:
-        info = ydl.extract_info(url, download=False)
-    video_url = audio_url = None
-    formats = info.get("requested_formats")
-    if formats and len(formats) >= 2:
-        video_url, audio_url = formats[0].get("url"), formats[1].get("url")
-    elif formats:
-        video_url = formats[0].get("url")
-    else:
-        video_url = info.get("url")
-    if not video_url:
-        raise RuntimeError("Could not extract stream URL")
-    return video_url, audio_url, info
+    last_exc = None
+    for clients, fmt in cfg.YT_CLIENT_ATTEMPTS:
+        opts = {"quiet": True, "no_warnings": True,
+                "format": fmt, "skip_download": True,
+                "http_headers": {"User-Agent": cfg.VLC_USER_AGENT}}
+        if clients:
+            opts["extractor_args"] = {"youtube": {"player_client": clients}}
+        try:
+            with yt_dlp.YoutubeDL(opts) as ydl:
+                info = ydl.extract_info(url, download=False)
+        except Exception as exc:  # client blocked / format missing
+            last_exc = exc
+            continue
+        video_url = audio_url = None
+        formats = info.get("requested_formats")
+        if formats and len(formats) >= 2:
+            video_url, audio_url = formats[0].get("url"), formats[1].get("url")
+        elif formats:
+            video_url = formats[0].get("url")
+        else:
+            video_url = info.get("url")
+        if video_url and _url_opens(video_url) and \
+                (not audio_url or _url_opens(audio_url)):
+            return video_url, audio_url, info
+        last_exc = RuntimeError(f"Stream URL rejected (403?) via {clients}")
+    raise RuntimeError(f"Could not extract a playable stream URL: {last_exc}")
 
 
 def video_duration(url: str):

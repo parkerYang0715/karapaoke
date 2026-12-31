@@ -35,11 +35,28 @@ HISTORY_MAX = 100
 # Prefer H.264 (avc1) for VLC compatibility; fall back to any codec.
 # Prefer a combined audio+video stream: separate video + input-slave
 # audio can play silently in VLC. Fall back to split streams.
+# Combined audio+video H.264 first (split video + input-slave audio can
+# play silently, and some clients' video-only URLs 403 in VLC).
 FORMAT_SELECTOR = (
     "best[vcodec^=avc1][height<=720][acodec!=none]/"
-    "best[height<=720][acodec!=none]/"
+    "best[height<=720][acodec!=none]"
+)
+FORMAT_SELECTOR_SPLIT = (
     "bestvideo[vcodec^=avc1][height<=720]+bestaudio/best"
 )
+# YouTube clients to try, in order. The default client set can return
+# VISIONOS video-only URLs (itag 136) that VLC gets HTTP 403 on.
+# web_safari/tv give combined (HLS) streams; android_vr gives a
+# combined stream whose URL VLC can open. Each candidate URL is
+# validated before use; 403s fall through to the next attempt.
+YT_CLIENT_ATTEMPTS = [
+    (["web_safari"], FORMAT_SELECTOR),
+    (["tv"], FORMAT_SELECTOR),
+    (["android_vr"], FORMAT_SELECTOR),
+    (["android_vr"], FORMAT_SELECTOR_SPLIT),
+    (None, FORMAT_SELECTOR_SPLIT),
+]
+VLC_USER_AGENT = "VLC/3.0.20 LibVLC/3.0.20"
 VLC_OPTIONS = ["--no-xlib", "--no-video-title-show",
                f"--network-caching={BUFFER_SECONDS * 1000}"]
 

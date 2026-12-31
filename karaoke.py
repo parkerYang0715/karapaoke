@@ -64,8 +64,12 @@ class KaraokeApp:
         self.vlc_instance = vlc.Instance(*cfg.VLC_OPTIONS)
         self.player = self.vlc_instance.media_player_new()
         self.bg_player = self.vlc_instance.media_player_new()
-        self.gap_player = self.vlc_instance.media_player_new()
-        self.bg_instance = self.gap_instance = self.vlc_instance
+        self.bg_instance = self.vlc_instance
+        # Gap clip: own VLC instance starting at volume 0 (own audio
+        # output), so a preloaded clip can never be heard before the
+        # transition actually starts it at slider volume.
+        self.gap_instance = vlc.Instance(*cfg.VLC_OPTIONS, "--volume=0")
+        self.gap_player = self.gap_instance.media_player_new()
 
         self.player.event_manager().event_attach(
             vlc.EventType.MediaPlayerEndReached, self._on_song_end)
@@ -85,7 +89,8 @@ class KaraokeApp:
         self._bind_surfaces()
         self._set_caption(cfg.CAPTION_BEFORE_FIRST)
         self.root.after(500, self._start_background)
-        self.root.after(1500, self._preload_gap_clip)
+        # NOTE: no gap-clip preload at startup — only BGM may be audible
+        # until a song is ordered. Gap clips prepare while a song plays.
 
     # ── Data persistence ────────────────────────────────────────────────
 
@@ -573,6 +578,7 @@ class KaraokeApp:
     def _play_on(self, player, instance, video_url, audio_url=None, start_ms=None):
         media = instance.media_new(video_url)
         media.add_option(f":network-caching={cfg.BUFFER_SECONDS * 1000}")
+        media.add_option(f":http-user-agent={cfg.VLC_USER_AGENT}")
         if audio_url:
             media.add_option(f":input-slave={audio_url}")
         if start_ms:
@@ -681,7 +687,13 @@ class KaraokeApp:
     # ── Gap clip (between songs) ────────────────────────────────────────
 
     def _preload_gap_clip(self):
-        """Silently preload a random 10s gap clip on its own player."""
+        """Silently preload a random 10s gap clip on its own player.
+
+        Only while a queued song is playing — never at startup / idle,
+        where only BGM may be audible.
+        """
+        if self.mode != "song":
+            return
         if self.gap_preload and self.gap_preload.get("ready"):
             return
         def ok(video_url, audio_url, info):
@@ -692,15 +704,23 @@ class KaraokeApp:
             # Buffer it muted/paused so it starts instantly later.
             media = self.gap_instance.media_new(video_url)
             media.add_option(f":network-caching={cfg.BUFFER_SECONDS * 1000}")
+            media.add_option(f":http-user-agent={cfg.VLC_USER_AGENT}")
             media.add_option(f":start-time={start:.1f}")
             if audio_url:
                 media.add_option(f":input-slave={audio_url}")
+            if self.mode != "song":
+                return  # song ended meanwhile; URLs kept, player untouched
             self.root.update_idletasks()
             self.gap_player.set_hwnd(self.gap_surface.winfo_id())
             self.gap_player.set_media(media)
-            self.gap_player.play()
             self.gap_player.audio_set_mute(True)
-            self.gap_player.audio_set_volume(0)  # prepared clip: volume 0, own output
+            self.gap_player.audio_set_volume(0)
+            self.gap_player.play()
+            # Mute/volume set around play() can be dropped before the
+            # audio output exists — re-assert, then park it paused.
+            self.gap_player.audio_set_mute(True)
+            self.gap_player.audio_set_volume(0)
+            self.root.after(300, self._silence_gap_preload)
             self.root.after(800, self._pause_gap_preload)
             self._schedule_gap_health()
         self._extract_stream(random.choice(cfg.GAP_CLIPS), ok, lambda msg: None)
@@ -718,11 +738,19 @@ class KaraokeApp:
         if self.gap_preload and self.gap_preload.get("ready"):
             if self.gap_player.get_state() in (vlc.State.Error, vlc.State.Stopped, vlc.State.Ended):
                 self.gap_preload = None
-                self._preload_gap_clip()
+                if self.mode == "song":
+                    self._preload_gap_clip()
                 return
+            self._silence_gap_preload()  # parked clip: never audible
             self._schedule_gap_health()
 
+    def _silence_gap_preload(self):
+        if self.mode != "gap":
+            self.gap_player.audio_set_mute(True)
+            self.gap_player.audio_set_volume(0)
+
     def _pause_gap_preload(self):
+        self._silence_gap_preload()
         if self.mode != "gap" and self.gap_player.get_state() == vlc.State.Playing:
             self.gap_player.pause()
 
@@ -750,6 +778,8 @@ class KaraokeApp:
             self.gap_player.audio_set_volume(self.volume_var.get())
             if self.gap_player.get_state() == vlc.State.Paused:
                 self.gap_player.play()
+                self._assert_audio(self.gap_player)
+                self.root.after(600, lambda: self._assert_audio(self.gap_player))
             else:
                 self._play_on(self.gap_player, self.gap_instance,
                               pre["video_url"], pre["audio_url"], pre["start_ms"])
@@ -760,7 +790,7 @@ class KaraokeApp:
             self.root.after(3000, self._gap_check)  # no sound in 3s -> fallback
         else:
             self._transition_bgm_fallback()
-        self.root.after(500, self._preload_gap_clip)
+        # Next clip prepares while the next song plays (_start_vlc_playback).
 
     def _gap_check(self):
         if self.mode == "gap" and self.gap_playing:
