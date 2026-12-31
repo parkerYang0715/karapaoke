@@ -66,17 +66,21 @@ class KaraokeApp:
         self.favorites: list[dict] = []
         self._load_data()
 
-        # VLC: ONE shared instance, three media players (song/bg/gap).
-        # Separate instances each opened their own video window.
-        self.vlc_instance = vlc.Instance(*cfg.VLC_ARGS)
-        self.player = self.vlc_instance.media_player_new()
-        self.bgm_player = self.vlc_instance.media_player_new()
+        # VLC: each player gets its OWN instance/audio output, so
+        # muting/volume asserts on one (gap preload, BGM) can never
+        # silence another (song losing audio midway). Extra windows
+        # are avoided by binding each player to its surface hwnd
+        # before play() (see _load_media/_bind_surfaces).
+        self.song_instance = vlc.Instance(*cfg.VLC_ARGS)
+        self.player = self.song_instance.media_player_new()
+        self.bgm_instance = vlc.Instance(*cfg.VLC_ARGS)
+        self.bgm_player = self.bgm_instance.media_player_new()
         self.bg_player = self.bgm_player  # alias
-        # Gap clip: own VLC instance starting at volume 0 (own audio
-        # output), so a preloaded clip can never be heard before the
-        # transition actually starts it at slider volume.
+        self.vlc_instance = self.song_instance  # back-compat alias
         self.gap_instance = vlc.Instance(*cfg.VLC_ARGS)  # muted after play
         self.gap_player = self.gap_instance.media_player_new()
+        self._song_health_timer = None
+        self._song_reloading = False
 
         self.player.event_manager().event_attach(
             vlc.EventType.MediaPlayerEndReached, self._on_song_end)
@@ -645,7 +649,9 @@ class KaraokeApp:
 
     def _load_media(self, player, surface, video_url, audio_url=None,
                     start=None, end=None):
-        instance = self.gap_instance if player is self.gap_player else self.vlc_instance
+        instance = {id(self.gap_player): self.gap_instance,
+                    id(self.bgm_player): self.bgm_instance}.get(
+                        id(player), self.song_instance)
         media = instance.media_new(video_url)
         media.add_option(f":network-caching={cfg.NETWORK_CACHING_MS}")
         media.add_option(f":http-user-agent={cfg.VLC_USER_AGENT}")
@@ -1147,33 +1153,107 @@ class KaraokeApp:
         self.now_playing_var.set(f"Loading: {song['title']}")
         self._load_song(song)
 
-    def _load_song(self, song: dict):
+    def _load_song(self, song: dict, start: float | None = None):
         def work():
             try:
                 video_url, audio_url, _title = self._get_stream(song["url"])
-                self._ui(self._start_vlc_playback, video_url, song, audio_url)
+                self._ui(self._start_vlc_playback, video_url, song,
+                         audio_url, start)
             except Exception as exc:
                 self._ui(self._playback_error, song, str(exc))
         threading.Thread(target=work, daemon=True).start()
 
     def _start_vlc_playback(self, stream_url: str, song: dict,
-                            audio_url: str | None = None):
+                            audio_url: str | None = None,
+                            start: float | None = None):
         if self.current_song is not song:
             return
+        self._song_reloading = False
         self.idle_label.place_forget()
         self._bgm_suspend()  # pause background music right where it is
         self._set_bgm_overlay(None)
         self._show_song_video()
-        self._load_media(self.player, self.song_surface, stream_url, audio_url)
+        self._load_media(self.player, self.song_surface, stream_url,
+                         audio_url, start=start)
+        self._schedule_song_health(song)
         self.is_playing = True
         self.now_playing_var.set(f"♪ {song['title']}")
         self.pause_btn.config(text="⏸ Pause")
         for btn in (self.pause_btn, self.skip_btn, self.fav_btn):
             btn.config(state=tk.NORMAL)
         self._status(f"Now playing: {song['title']}")
-        self._add_to_history(song)
-        self._gap_prepare_failures = 0
-        self._prepare_gap_clip()
+        if not start:  # fresh song, not an audio-loss reload
+            self._add_to_history(song)
+            self._gap_prepare_failures = 0
+            self._prepare_gap_clip()
+
+    def _schedule_song_health(self, song: dict):
+        if self._song_health_timer:
+            self.root.after_cancel(self._song_health_timer)
+        song["_health_pos"] = -1
+        song["_health_stall"] = 0
+        song["_health_no_audio"] = 0
+        song["_health_age"] = 0
+        self._song_health_timer = self.root.after(
+            2000, lambda: self._song_health_check(song))
+
+    def _song_health_check(self, song: dict):
+        """Every 2s: song still audible and advancing?
+
+        Split video+input-slave audio streams can lose the audio
+        slave midway (403/expiry) while video keeps playing. Detect
+        mute/volume drift, missing audio track, or a stalled
+        position, and reload a fresh stream at the current spot.
+        """
+        self._song_health_timer = None
+        if self.current_song is not song or self.mode != "song" \
+                or not self.is_playing or self._song_reloading:
+            return
+        state = self.player.get_state()
+        if state == vlc.State.Paused:
+            self._song_health_timer = self.root.after(
+                2000, lambda: self._song_health_check(song))
+            return  # user paused: not a failure
+        song["_health_age"] = song.get("_health_age", 0) + 1
+        # Re-assert slider volume/mute if anything drifted it.
+        if self.player.audio_get_mute() or \
+                self.player.audio_get_volume() != self.volume_var.get():
+            self._assert_audio(self.player)
+        pos = self.player.get_time()
+        stalled = state == vlc.State.Playing and pos >= 0 and \
+            pos <= song.get("_health_pos", -1)
+        song["_health_stall"] = song.get("_health_stall", 0) + 1 if stalled else 0
+        song["_health_pos"] = pos
+        no_audio = song["_health_age"] >= 3 and \
+            state in (vlc.State.Playing, vlc.State.Buffering) and \
+            self.player.audio_get_track() == -1
+        song["_health_no_audio"] = \
+            song.get("_health_no_audio", 0) + 1 if no_audio else 0
+        if song["_health_no_audio"] >= 2 or song["_health_stall"] >= 3:
+            self._reload_song_audio(song, max(pos, 0) / 1000.0)
+            return
+        self._song_health_timer = self.root.after(
+            2000, lambda: self._song_health_check(song))
+
+    def _reload_song_audio(self, song: dict, pos_s: float):
+        """Fresh stream, resume at pos_s; max 2 reloads per song."""
+        if song.get("_audio_reloads", 0) >= 2:
+            self._status("Song audio lost again — skipping")
+            self._playback_error(song, "audio lost")
+            return
+        song["_audio_reloads"] = song.get("_audio_reloads", 0) + 1
+        self._song_reloading = True
+        self._forget_stream(song["url"])  # never reuse the dead link
+        self._status(f"Song audio lost — reloading at {int(pos_s)}s...")
+        def work():
+            try:
+                video_url, audio_url, _t = self._get_stream(song["url"])
+                self._ui(self._start_vlc_playback, video_url, song,
+                         audio_url, pos_s)
+            except Exception as exc:
+                self._song_reloading = False
+                self._ui(self._playback_error, song, str(exc))
+        threading.Thread(target=work, daemon=True).start()
 
     def _playback_error(self, song: dict, msg: str):
         if self.current_song is not song:
@@ -1184,8 +1264,10 @@ class KaraokeApp:
             song["_retries"] = song.get("_retries", 0) + 1
             self.is_playing = False
             self._status(f"Retrying '{song['title']}'...")
+            pos_s = max(self.player.get_time(), 0) / 1000.0
+            resume = pos_s if pos_s > 5 else None  # don't restart midway
             self.root.after(cfg.SONG_RETRY_DELAY_MS * 2 ** (song['_retries'] - 1),
-                            lambda: self._load_song(song)
+                            lambda: self._load_song(song, resume)
                             if self.current_song is song else None)
             return
         self._status(f"Error playing '{song['title']}': {msg}")
