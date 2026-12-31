@@ -4,9 +4,20 @@ A desktop karaoke system that uses YouTube as the video source. Search for karao
 
 ## Prerequisites
 
-1. **Python 3.10+** (64-bit recommended) — https://www.python.org/downloads/
-2. **VLC Media Player (64-bit)** — https://www.videolan.org/vlc/
-   - Make sure VLC architecture matches your Python (both 64-bit or both 32-bit).
+On Windows, install both from PowerShell with winget, then **close and
+reopen PowerShell** so the new commands are on your PATH:
+
+```powershell
+winget install -e --id Python.Python.3.12 --accept-source-agreements --accept-package-agreements
+winget install -e --id VideoLAN.VLC --accept-source-agreements --accept-package-agreements
+```
+
+1. **Python 3.10+** (64-bit recommended) — manual download fallback:
+   https://www.python.org/downloads/
+2. **VLC Media Player (64-bit)** — manual download fallback:
+   https://www.videolan.org/vlc/
+   - Make sure VLC architecture matches your Python (both 64-bit or both
+     32-bit). The winget packages above are 64-bit.
 
 ## Get the code on Windows (PowerShell)
 
