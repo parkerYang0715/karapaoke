@@ -53,15 +53,13 @@ class KaraokeApp:
         self.favorites: list[dict] = []
         self._load_data()
 
-        # VLC: three separate players/instances (own audio outputs).
-        # 2-second network buffer for reliability.
-        vlc_args = cfg.VLC_OPTIONS
-        self.vlc_instance = vlc.Instance(*vlc_args)
+        # VLC: ONE shared instance, three media players (song/bg/gap).
+        # Separate instances each opened their own video window.
+        self.vlc_instance = vlc.Instance(*cfg.VLC_OPTIONS)
         self.player = self.vlc_instance.media_player_new()
-        self.bg_instance = vlc.Instance(*vlc_args)
-        self.bg_player = self.bg_instance.media_player_new()
-        self.gap_instance = vlc.Instance(*vlc_args)
-        self.gap_player = self.gap_instance.media_player_new()
+        self.bg_player = self.vlc_instance.media_player_new()
+        self.gap_player = self.vlc_instance.media_player_new()
+        self.bg_instance = self.gap_instance = self.vlc_instance
 
         self.player.event_manager().event_attach(
             vlc.EventType.MediaPlayerEndReached, self._on_song_end)
@@ -74,6 +72,12 @@ class KaraokeApp:
 
         self._build_ui()
         self._bind_keys()
+        # Realize/map the video frame, then bind every player to it BEFORE
+        # any play() — otherwise VLC opens a separate top-level window.
+        self.root.update_idletasks()
+        self.root.update()
+        for _p in (self.player, self.bg_player, self.gap_player):
+            _p.set_hwnd(self.video_frame.winfo_id())
         self._set_caption(cfg.CAPTION_BEFORE_FIRST)
         self.root.after(500, self._start_background)
         self.root.after(1500, self._preload_gap_clip)
@@ -352,10 +356,16 @@ class KaraokeApp:
     def _toggle_fullscreen(self):
         self.fullscreen = not self.fullscreen
         self.root.attributes("-fullscreen", self.fullscreen)
+        self._rebind_hwnd()
 
     def _exit_fullscreen(self):
         self.fullscreen = False
         self.root.attributes("-fullscreen", False)
+        self._rebind_hwnd()
+
+    def _rebind_hwnd(self):
+        self.root.after(100, lambda: [p.set_hwnd(self.video_frame.winfo_id())
+                                       for p in (self.player, self.bg_player, self.gap_player)])
 
     def _set_caption(self, text: str):
         if hasattr(self, "caption_label"):
@@ -539,10 +549,20 @@ class KaraokeApp:
             media.add_option(f":input-slave={audio_url}")
         if start_ms:
             media.add_option(f":start-time={start_ms / 1000:.1f}")
-        player.set_media(media)
+        self.root.update_idletasks()
         player.set_hwnd(self.video_frame.winfo_id())
-        player.audio_set_volume(self.volume_var.get())
+        player.set_media(media)
         player.play()
+        # Volume/mute set before playback starts are silently dropped
+        # (no audio output yet) — set after play() and re-assert shortly.
+        self._assert_audio(player)
+        self.root.after(600, lambda: self._assert_audio(player))
+
+    def _assert_audio(self, player):
+        if player is self.gap_player and self.mode != "gap":
+            return  # gap preload stays muted until it actually plays
+        player.audio_set_mute(False)
+        player.audio_set_volume(self.volume_var.get())
 
     # ── Background music ────────────────────────────────────────────────
     # Alternates turns: one random song from cfg.BGM_LIST_URL, then one
@@ -610,6 +630,7 @@ class KaraokeApp:
         if self.bg_player.get_state() == vlc.State.Paused:
             self.bg_player.set_hwnd(self.video_frame.winfo_id())
             self.bg_player.play()  # resumes at the paused position
+            self._assert_audio(self.bg_player)
         elif self.bg_player.get_state() not in (vlc.State.Playing, vlc.State.Opening, vlc.State.Buffering):
             self._start_background()
 
@@ -633,9 +654,11 @@ class KaraokeApp:
             media.add_option(f":start-time={start:.1f}")
             if audio_url:
                 media.add_option(f":input-slave={audio_url}")
+            self.root.update_idletasks()
+            self.gap_player.set_hwnd(self.video_frame.winfo_id())
             self.gap_player.set_media(media)
-            self.gap_player.audio_set_mute(True)
             self.gap_player.play()
+            self.gap_player.audio_set_mute(True)
             self.root.after(800, self._pause_gap_preload)
         self._extract_stream(random.choice(cfg.GAP_CLIPS), ok, lambda msg: None)
 
@@ -679,6 +702,7 @@ class KaraokeApp:
         if self.mode == "gap" and self.bg_player.get_state() == vlc.State.Paused:
             self.status_var.set("Gap clip audio failed — background music filling in")
             self.bg_player.play()
+            self._assert_audio(self.bg_player)
 
     def _end_gap_clip(self):
         if self.mode != "gap":
@@ -783,6 +807,8 @@ class KaraokeApp:
         vol = int(float(val))
         for player in (self.player, self.bg_player, self.gap_player):
             player.audio_set_volume(vol)
+            if not (player is self.gap_player and self.mode != "gap"):
+                player.audio_set_mute(False)
 
     # ── Helpers ─────────────────────────────────────────────────────────
 

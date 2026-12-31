@@ -32,12 +32,15 @@ BUFFER_SECONDS = 2
 MAX_RETRIES = 2
 HISTORY_MAX = 100
 # Prefer H.264 (avc1) for VLC compatibility; fall back to any codec.
+# Prefer a combined audio+video stream: separate video + input-slave
+# audio can play silently in VLC. Fall back to split streams.
 FORMAT_SELECTOR = (
-    "bestvideo[vcodec^=avc1][height<=720]+bestaudio/"
-    "best[vcodec^=avc1][height<=720]/"
-    "bestvideo[height<=720]+bestaudio/best[height<=720]/best"
+    "best[vcodec^=avc1][height<=720][acodec!=none]/"
+    "best[height<=720][acodec!=none]/"
+    "bestvideo[vcodec^=avc1][height<=720]+bestaudio/best"
 )
-VLC_OPTIONS = ["--no-xlib", f"--network-caching={BUFFER_SECONDS * 1000}"]
+VLC_OPTIONS = ["--no-xlib", "--no-video-title-show",
+               f"--network-caching={BUFFER_SECONDS * 1000}"]
 
 _TITLE_NOISE = re.compile(r"(?i)\b(?:ktv|karaoke)\b|伴唱")
 
