@@ -187,6 +187,54 @@ MOBILE_HTML = r"""<!DOCTYPE html>
     max-width: 90vw;
     text-align: center;
   }
+  .btn-done {
+    background: rgba(52, 211, 153, 0.24) !important;
+    border-color: var(--emerald) !important;
+    color: #d1fae5 !important;
+  }
+  .modal-backdrop {
+    position: fixed;
+    inset: 0;
+    background: rgba(2, 6, 23, 0.62);
+    backdrop-filter: blur(4px);
+    display: none;
+    align-items: center;
+    justify-content: center;
+    z-index: 120;
+    padding: 20px;
+  }
+  .modal-backdrop.open { display: flex; }
+  .modal-card {
+    background: #131c36;
+    border: 1.5px solid var(--emerald);
+    border-radius: 18px;
+    padding: 22px 20px 18px;
+    width: 100%;
+    max-width: 320px;
+    text-align: center;
+    box-shadow: 0 18px 48px rgba(0, 0, 0, 0.55);
+    animation: popIn 0.16s ease-out;
+  }
+  @keyframes popIn {
+    from { opacity: 0; transform: scale(0.9); }
+    to { opacity: 1; transform: scale(1); }
+  }
+  .modal-icon { font-size: 38px; line-height: 1; margin-bottom: 8px; }
+  .modal-title { font-size: 18px; font-weight: 700; color: var(--emerald); margin-bottom: 6px; }
+  .modal-song {
+    font-size: 14px;
+    color: var(--text);
+    line-height: 1.4;
+    margin-bottom: 14px;
+    word-break: break-word;
+  }
+  .modal-btn {
+    width: 100%;
+    background: rgba(52, 211, 153, 0.2);
+    border-color: var(--emerald);
+    color: #ecfdf5;
+    padding: 9px 14px;
+  }
 </style>
 </head>
 <body>
@@ -229,6 +277,15 @@ MOBILE_HTML = r"""<!DOCTYPE html>
 
 <div class="toast" id="toast"></div>
 
+<div class="modal-backdrop" id="orderModal" onclick="closeOrderModal()">
+  <div class="modal-card" onclick="event.stopPropagation()">
+    <div class="modal-icon" id="modalIcon">✅</div>
+    <div class="modal-title" id="modalTitle">點歌成功！</div>
+    <div class="modal-song" id="modalSong"></div>
+    <button class="modal-btn" onclick="closeOrderModal()">知道了</button>
+  </div>
+</div>
+
 <script>
 let activeTab = 'search';
 let state = { queue: [], history: [], favorites: [] };
@@ -251,6 +308,20 @@ function showToast(msg) {
   el.style.display = 'block';
   clearTimeout(el._t);
   el._t = setTimeout(() => { el.style.display = 'none'; }, 2200);
+}
+function showOrderModal(title, songName, icon = '✅') {
+  const el = document.getElementById('orderModal');
+  document.getElementById('modalIcon').textContent = icon;
+  document.getElementById('modalTitle').textContent = title;
+  document.getElementById('modalSong').textContent = songName;
+  el.classList.add('open');
+  clearTimeout(el._t);
+  el._t = setTimeout(closeOrderModal, 1800);
+}
+function closeOrderModal() {
+  const el = document.getElementById('orderModal');
+  clearTimeout(el._t);
+  el.classList.remove('open');
 }
 function switchTab(t) {
   activeTab = t;
@@ -300,8 +371,8 @@ function renderSearch() {
         <div class="item-meta">${esc(r.channel || '')} · ${fmtDur(r.duration)}</div>
       </div>
       <div class="item-actions">
-        <button class="btn-sm btn-primary" onclick="enqueueFrom('search', ${i}, false)">➕ 點歌</button>
-        <button class="btn-sm btn-top" onclick="enqueueFrom('search', ${i}, true)">⚡ 插播</button>
+        <button class="btn-sm btn-primary" onclick="enqueueFrom('search', ${i}, false, this)">➕ 點歌</button>
+        <button class="btn-sm btn-top" onclick="enqueueFrom('search', ${i}, true, this)">⚡ 插播</button>
       </div>
     </div>
   `).join('');
@@ -344,8 +415,8 @@ function renderHistory() {
         <div class="item-meta">${esc((s.played_at || '').replace('T', ' '))}</div>
       </div>
       <div class="item-actions">
-        <button class="btn-sm btn-primary" onclick="enqueueFrom('history', ${i}, false)">➕ 再唱一次</button>
-        <button class="btn-sm btn-top" onclick="enqueueFrom('history', ${i}, true)">⚡ 插播</button>
+        <button class="btn-sm btn-primary" onclick="enqueueFrom('history', ${i}, false, this)">➕ 再唱一次</button>
+        <button class="btn-sm btn-top" onclick="enqueueFrom('history', ${i}, true, this)">⚡ 插播</button>
       </div>
     </div>
   `).join('');
@@ -365,8 +436,8 @@ function renderFavorites() {
         <div class="item-meta">${fmtDur(s.duration)}</div>
       </div>
       <div class="item-actions">
-        <button class="btn-sm btn-primary" onclick="enqueueFrom('favorites', ${i}, false)">➕ 點歌</button>
-        <button class="btn-sm btn-top" onclick="enqueueFrom('favorites', ${i}, true)">⚡ 插播</button>
+        <button class="btn-sm btn-primary" onclick="enqueueFrom('favorites', ${i}, false, this)">➕ 點歌</button>
+        <button class="btn-sm btn-top" onclick="enqueueFrom('favorites', ${i}, true, this)">⚡ 插播</button>
       </div>
     </div>
   `).join('');
@@ -399,14 +470,19 @@ async function doSearch(ev) {
   }
 }
 
-async function enqueueFrom(src, idx, top) {
+async function enqueueFrom(src, idx, top, btnEl) {
   const list = src === 'search' ? searchResults : (state[src] || []);
   const song = list[idx];
   if (!song) return;
-  await enqueueSong(song, top);
+  await enqueueSong(song, top, btnEl);
 }
 
-async function enqueueSong(song, top) {
+async function enqueueSong(song, top, btnEl) {
+  const origText = btnEl ? btnEl.textContent : '';
+  if (btnEl) {
+    btnEl.disabled = true;
+    btnEl.textContent = '點歌中...';
+  }
   try {
     const r = await fetch('/api/enqueue', {
       method: 'POST',
@@ -414,10 +490,23 @@ async function enqueueSong(song, top) {
       body: JSON.stringify({ ...song, top: !!top }),
     });
     if (!r.ok) throw new Error('點歌失敗');
-    showToast((top ? '⚡ 已插播：' : '➕ 已點歌：') + song.title);
+    showOrderModal(top ? '插播成功！' : '點歌成功！', song.title, top ? '⚡' : '✅');
+    if (btnEl) {
+      btnEl.classList.add('btn-done');
+      btnEl.textContent = top ? '✓ 已插播' : '✓ 已點歌';
+      setTimeout(() => {
+        btnEl.classList.remove('btn-done');
+        btnEl.textContent = origText;
+        btnEl.disabled = false;
+      }, 1800);
+    }
     fetchState();
   } catch (e) {
     showToast('❌ ' + e.message);
+    if (btnEl) {
+      btnEl.textContent = origText;
+      btnEl.disabled = false;
+    }
   }
 }
 
