@@ -530,6 +530,7 @@ class KaraokeApp:
         if idx < len(self.queue):
             removed = self.queue.pop(idx)
             self._refresh_queue_view()
+            self._refresh_gap_caption()  # head may have changed
             self._prefetch_next_song()  # head may have changed
             self.status_var.set(f"Removed: {removed['title']}")
 
@@ -541,6 +542,7 @@ class KaraokeApp:
         if idx > 0:
             self.queue[idx], self.queue[idx - 1] = self.queue[idx - 1], self.queue[idx]
             self._refresh_queue_view()
+            self._refresh_gap_caption()  # head may have changed
             self._prefetch_next_song()  # head may have changed
             children = self.queue_tree.get_children()
             if children:
@@ -554,6 +556,7 @@ class KaraokeApp:
         if idx < len(self.queue) - 1:
             self.queue[idx], self.queue[idx + 1] = self.queue[idx + 1], self.queue[idx]
             self._refresh_queue_view()
+            self._refresh_gap_caption()  # head may have changed
             self._prefetch_next_song()  # head may have changed
             children = self.queue_tree.get_children()
             if children:
@@ -618,8 +621,19 @@ class KaraokeApp:
 
     def _set_bgm_overlay(self, text):
         self._bgm_overlay_text = text
-        if text:
-            self._set_caption(text)
+        # Clearing the overlay must clear the label too: _start_vlc_
+        # playback relied on this and the 下一首 transition caption
+        # stayed lifted over the song while it played.
+        self._set_caption(text or "")
+
+    def _refresh_gap_caption(self):
+        """Queue edited mid-transition: caption names the real head."""
+        if self.mode != "gap":
+            return
+        text = (f"{cfg.NEXT_SONG_PREFIX}{self.queue[0]['title']}"
+                if self.queue else self._idle_caption())
+        self._set_bgm_overlay(text)
+        self.now_playing_var.set(text)
 
     def _show_over_bgm(self, text: str):
         self.bgm_surface.tkraise()
@@ -1381,6 +1395,10 @@ class KaraokeApp:
             return
         self.song_state = "playing"
         self.is_playing = True
+        # 下一首 is a transition-only caption: once Playing is
+        # confirmed it must not sit over the song, even if something
+        # re-set it between VLC start and this confirmation.
+        self._set_bgm_overlay(None)
         if self._song_start_timer:
             self.root.after_cancel(self._song_start_timer)
             self._song_start_timer = None
