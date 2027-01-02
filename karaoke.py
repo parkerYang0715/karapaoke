@@ -332,7 +332,10 @@ class KaraokeApp:
         self.caption_label = tk.Label(
             self.video_frame, text="", font=("Segoe UI", 20, "bold"),
             bg="black", fg="yellow")
-        self.caption_label.place(relx=0.5, rely=0.92, anchor=tk.CENTER)
+        # Upper-left: top-left corner ~1/5 in from left/top edges.
+        # NW anchor keeps long 下一首 titles from clipping off the left;
+        # relative placement follows resize/fullscreen automatically.
+        self.caption_label.place(relx=0.2, rely=0.2, anchor=tk.NW)
 
         # Controls bar
         controls = ttk.Frame(parent)
