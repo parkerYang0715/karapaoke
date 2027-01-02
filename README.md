@@ -2,6 +2,15 @@
 
 A desktop karaoke system that uses YouTube as the video source. Search for karaoke versions of songs in any language, queue them up, and play them back with full video and lyrics on screen.
 
+![Karaoke Player with lyrics and queue, and a QR code for the mobile remote](docs/screenshot.png)
+
+## Features
+
+- Single VLC player for songs, background music, and gap clips.
+- Mobile QR remote on LAN — scan to request songs or skip from your phone (same Wi-Fi).
+- Background pre-download of queued songs; paste a YouTube URL to queue it.
+- Responsive UI; run with `uv run karaoke.py`; optional local assets in `assets/`.
+
 ## Prerequisites
 
 On Windows, install **uv** (which automatically manages Python 3.12 and dependencies) and **VLC Media Player (64-bit)** from PowerShell with winget, then **close and reopen PowerShell** so the new commands are on your PATH:
@@ -130,7 +139,8 @@ karapaoke/
 ├── build_exe.ps1               # Windows PyInstaller packaging script (uses uv)
 ├── build_exe.bat               # Double-click launcher for build_exe.ps1
 ├── docs/
-│   └── architecture.html       # Interactive architecture & data-flow diagram
+│   ├── architecture.html       # Interactive architecture & data-flow diagram
+│   └── screenshot.png          # README screenshot
 ├── karaoke_data.json           # Auto-created — history & favorites
 ├── pyproject.toml              # Project metadata & dependencies (uv)
 ├── uv.lock                     # Locked dependency versions (uv)
