@@ -8,6 +8,7 @@ import logging
 import os
 import re
 import shutil
+import sys
 import time
 import urllib.request
 
@@ -37,12 +38,50 @@ class _SilentLogger:
         pass
 
 
+def _tools_dirs() -> list[str]:
+    """Candidate directories for bundled executables (deno/node/bun/ffmpeg)."""
+    dirs = []
+    if getattr(sys, "frozen", False):
+        dirs.append(os.path.join(os.path.dirname(sys.executable), "tools"))
+        meipass = getattr(sys, "_MEIPASS", None)
+        if meipass:
+            dirs.append(os.path.join(meipass, "tools"))
+    else:
+        root = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+        dirs.append(os.path.join(root, "tools"))
+    return dirs
+
+
+def _find_tool(name: str) -> str | None:
+    """Find a tool executable in bundled tools/ first, then system PATH."""
+    exe_names = (f"{name}.exe", name) if os.name == "nt" else (name,)
+    for d in _tools_dirs():
+        for exe in exe_names:
+            candidate = os.path.join(d, exe)
+            if os.path.isfile(candidate):
+                return candidate
+    return shutil.which(name)
+
+
+def _detect_js_runtimes() -> dict:
+    """Enable available JS runtimes (deno / node / bun) from bundled tools/ or PATH."""
+    runtimes = {}
+    for name in ("deno", "node", "bun"):
+        path = _find_tool(name)
+        if path:
+            runtimes[name] = {"path": path}
+    return runtimes
+
+
+_JS_RUNTIMES = _detect_js_runtimes()
+
 _QUIET = {
     "quiet": True,
     "no_warnings": True,
     "skip_download": True,
     "logger": _SilentLogger(),
     "ignoreerrors": False,
+    **({"js_runtimes": _JS_RUNTIMES} if _JS_RUNTIMES else {}),
 }
 
 
@@ -205,7 +244,8 @@ def extract_stream(url: str) -> tuple[str, str | None, str]:
 def download_song(url: str, dest_dir: str, file_stem: str) -> str:
     """Download a YouTube video (<=720p H.264 + AAC) into dest_dir and return its path."""
     t0 = time.monotonic()
-    has_ffmpeg = bool(shutil.which("ffmpeg"))
+    ffmpeg_path = _find_tool("ffmpeg")
+    has_ffmpeg = bool(ffmpeg_path)
     opts = {
         **_QUIET,
         "skip_download": False,
@@ -214,6 +254,7 @@ def download_song(url: str, dest_dir: str, file_stem: str) -> str:
         "http_headers": {"User-Agent": cfg.VLC_USER_AGENT},
     }
     if has_ffmpeg:
+        opts["ffmpeg_location"] = os.path.dirname(ffmpeg_path)
         opts["format"] = (
             "bv*[height<=720][vcodec^=avc1]+ba[ext=m4a]/"
             "bv*[height<=720]+ba/b[ext=mp4][height<=720]/b[height<=720]"

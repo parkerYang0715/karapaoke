@@ -96,9 +96,9 @@ MAX_RETRIES = SONG_RETRIES
 # A song that never reaches Playing is retried, not left stuck:
 # extraction gets SONG_EXTRACT_TIMEOUT_S, VLC Opening/Buffering
 # then gets SONG_START_TIMEOUT_S.
-SONG_EXTRACT_TIMEOUT_S = 45
-SONG_START_TIMEOUT_S = 20
-EXTRACT_DEADLINE_S = 40  # cap total yt-dlp client attempts per stream
+SONG_EXTRACT_TIMEOUT_S = 22
+SONG_START_TIMEOUT_S = 15
+EXTRACT_DEADLINE_S = 18  # cap total yt-dlp client attempts per stream
 NEXT_SONG_WAIT_S = 30  # gap/BGM keeps running this long for next song
 STREAM_CACHE_TTL_S = 1800  # how long a fetched play link is reused
 HISTORY_MAX = 100

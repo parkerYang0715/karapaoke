@@ -22,6 +22,9 @@
 .PARAMETER Clean
     Remove previous build/, dist/, and *.spec artifacts before packaging.
 
+.PARAMETER SkipTools
+    Do not copy local JS runtimes (deno/node/bun) or ffmpeg into dist\tools\.
+
 .EXAMPLE
     .\build_exe.ps1
     Build single-file dist\KaraokePlayer.exe (uses VLC installed on target Windows PC).
@@ -36,7 +39,8 @@ param(
     [switch]$OneDir,
     [switch]$BundleVlc,
     [switch]$Console,
-    [switch]$Clean
+    [switch]$Clean,
+    [switch]$SkipTools
 )
 
 $ErrorActionPreference = "Stop"
@@ -161,15 +165,40 @@ Write-Host ""
 Write-Host "Build succeeded!" -ForegroundColor Green
 
 # Copy local assets/ beside the built executable if present
+$OutBaseDir = if ($OneDir) {
+    Join-Path $ProjectDir "dist\$AppName"
+} else {
+    Join-Path $ProjectDir "dist"
+}
+
 $AssetsSrc = Join-Path $ProjectDir "assets"
 if (Test-Path $AssetsSrc) {
-    $AssetsDst = if ($OneDir) {
-        Join-Path $ProjectDir "dist\$AppName\assets"
-    } else {
-        Join-Path $ProjectDir "dist\assets"
-    }
+    $AssetsDst = Join-Path $OutBaseDir "assets"
     Copy-Item -Recurse -Force $AssetsSrc $AssetsDst
     Write-Host "Copied assets : $AssetsDst" -ForegroundColor DarkGray
+}
+
+# Bundle available JS runtimes (deno / node / bun) + ffmpeg into tools/
+# so yt-dlp can solve YouTube JS challenges and merge 720p MP4 on any PC.
+if (-not $SkipTools) {
+    $ToolsDst = Join-Path $OutBaseDir "tools"
+    $BundledJs = @()
+    foreach ($tool in @("deno", "node", "bun", "ffmpeg")) {
+        $cmd = Get-Command $tool -ErrorAction SilentlyContinue
+        if ($cmd -and (Test-Path $cmd.Source)) {
+            if (-not (Test-Path $ToolsDst)) {
+                New-Item -ItemType Directory -Force -Path $ToolsDst | Out-Null
+            }
+            Copy-Item -Force $cmd.Source (Join-Path $ToolsDst "$tool.exe")
+            if ($tool -ne "ffmpeg") {
+                $BundledJs += $tool
+            }
+            Write-Host "Bundled tool  : $tool.exe ($($cmd.Source))" -ForegroundColor DarkGray
+        }
+    }
+    if ($BundledJs.Count -eq 0) {
+        Write-Warning "No JS runtime (deno/node/bun) found on this PC. YouTube JS extraction may hit 403 on target PCs. Install Deno: winget install -e --id DenoLand.Deno"
+    }
 }
 
 if ($OneDir) {

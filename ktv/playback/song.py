@@ -321,6 +321,13 @@ class SongMixin:
             # the load — leave it running through the retry.
             self._stop_player()
         self._forget_stream(song["url"])
+        self.log.warning(
+            "Playback error for '%s': %s (retries=%d/%d)",
+            song.get("title", ""),
+            msg,
+            song.get("_retries", 0),
+            cfg.SONG_RETRIES,
+        )
         if song.get("_retries", 0) < cfg.SONG_RETRIES:
             # Expired link (403) / dropped / timed out: fresh link,
             # resume only from a position recorded for THIS song.

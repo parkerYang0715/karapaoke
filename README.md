@@ -180,10 +180,11 @@ powershell -ExecutionPolicy Bypass -File .\build_exe.ps1 -BundleVlc -OneDir
 |---|---|
 | `-OneDir` | Output a folder (`dist\KaraokePlayer\`) instead of a single `.exe` (faster startup, recommended with `-BundleVlc`). |
 | `-BundleVlc` | Bundle local VLC DLLs and `plugins/` into the build so target PCs do not need VLC pre-installed. |
+| `-SkipTools` | Skip copying local JS runtimes (`deno` / `node` / `bun`) and `ffmpeg` into `tools\` beside the `.exe`. |
 | `-Clean` | Remove previous `build/`, `dist/`, and `.spec` artifacts before building. |
 | `-Console` | Keep a console window open alongside the app for debugging output. |
 
-When running the packaged `.exe`, `karaoke_data.json` is automatically saved in the same folder as `KaraokePlayer.exe`.
+By default, `build_exe.ps1` copies any installed JS runtimes (`deno.exe`, `node.exe`, `bun.exe`) and `ffmpeg.exe` into `tools\` next to `KaraokePlayer.exe` so `yt-dlp` can solve YouTube JS challenges and pre-download 720p MP4s on target PCs without installing them. When running the packaged `.exe`, `karaoke_data.json` is automatically saved in the same folder as `KaraokePlayer.exe`.
 
 ## Troubleshooting
 
