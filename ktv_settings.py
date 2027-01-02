@@ -128,15 +128,8 @@ FORMAT_SELECTOR_SPLIT = (
 YT_CLIENT_ATTEMPTS = [
     (None, FORMAT_SELECTOR_SPLIT),
     (None, FORMAT_SELECTOR),
-    (["web_safari"], FORMAT_SELECTOR),
-    (["tv"], FORMAT_SELECTOR),
-    (["mweb"], FORMAT_SELECTOR),
-    (["web"], FORMAT_SELECTOR),
-    (["tv_embedded"], FORMAT_SELECTOR),
-    (["ios"], FORMAT_SELECTOR),
-    (["android"], FORMAT_SELECTOR),
-    (["android_vr"], FORMAT_SELECTOR),
     (["web"], FORMAT_SELECTOR_SPLIT),
+    (["web_safari"], FORMAT_SELECTOR),
     (["android_vr"], FORMAT_SELECTOR_SPLIT),
 ]
 VLC_USER_AGENT = "VLC/3.0.20 LibVLC/3.0.20"

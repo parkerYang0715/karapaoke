@@ -108,7 +108,7 @@ def _strip_noise(text: str) -> str:
 
 
 def _candidate_queries(title: str) -> list[str]:
-    """Generate progressively shorter LRCLIB search queries from a YouTube title."""
+    """Generate progressively focused LRCLIB search queries from a YouTube title."""
     raw = (title or "").split("|")[0].split("｜")[0].strip()
     candidates = []
 
@@ -119,22 +119,46 @@ def _candidate_queries(title: str) -> list[str]:
 
     # 1. Full cleaned title
     add(raw)
-    # 2. Before " - " / " — " (drops "- アニメ映画... ED", "- Official Video", etc.)
-    for sep in (" - ", " — ", " – "):
-        if sep in raw:
-            add(raw.split(sep, 1)[0])
-    # 3. Before "/" (e.g. "机さする / 青木遥" -> "机さする")
+    # 2. Handle " - " segments smartly (avoid querying bare artist name alone)
+    dash_parts = [p.strip() for p in re.split(r"\s[-—–]\s", raw) if p.strip()]
+    if len(dash_parts) >= 2:
+        # e.g. "Utada Hikaru - Merry Christmas Mr. Lawrence - FYI" -> first 2 parts, then part 2 (song title)
+        add(f"{dash_parts[0]} {dash_parts[1]}")
+        add(dash_parts[1])
+        # Only use part 1 alone if it already contains "/" (e.g. "机さする / 青木遥 - アニメ映画...")
+        if "/" in dash_parts[0]:
+            add(dash_parts[0])
+    # 3. Before "/" (e.g. "YOASOBI / 夜に駆ける" -> try both sides)
     if "/" in raw:
-        head = raw.split("/", 1)[0]
-        add(head)
-    # 4. First non-Latin / primary phrase (e.g. "大齡女子 Daring" -> "大齡女子")
+        p0, p1 = raw.split("/", 1)
+        add(p1)
+        add(p0)
+    # 4. Primary CJK/JP/KR phrase (e.g. "大齡女子 Daring" -> "大齡女子")
     first_cjk = re.findall(r"[\u3040-\u30FF\u4E00-\u9FFF\uAC00-\uD7A3]+", _strip_noise(raw))
     if first_cjk:
-        add(first_cjk[0])
         if len(first_cjk) >= 2:
             add(f"{first_cjk[0]} {first_cjk[1]}")
+        add(first_cjk[0])
 
     return candidates
+
+
+def _track_matches_title(yt_title: str, track_name: str) -> bool:
+    """Reject obvious false-positive LRCLIB matches whose track name doesn't appear in yt_title."""
+    norm_yt = _strip_noise(yt_title).lower()
+    norm_tr = _strip_noise(track_name).lower()
+    if not norm_yt or not norm_tr:
+        return True
+    if norm_tr in norm_yt:
+        return True
+    # Check meaningful tokens (CJK runs >=2 chars or Latin words >=3 chars)
+    tokens = re.findall(
+        r"[\u3040-\u30FF\u4E00-\u9FFF\uAC00-\uD7A3]{2,}|[a-z0-9]{3,}", norm_tr
+    )
+    if not tokens:
+        return True
+    hits = sum(1 for tok in tokens if tok in norm_yt)
+    return hits >= max(1, (len(tokens) + 1) // 2)
 
 
 def parse_lrc(lrc_text: str) -> list[tuple[float, str, str]]:
@@ -179,7 +203,10 @@ def fetch_synced_lyrics(
 
     for query in queries:
         items = _query_lrclib(query)
-        synced = [it for it in items if it.get("syncedLyrics")]
+        synced = [
+            it for it in items
+            if it.get("syncedLyrics") and _track_matches_title(title, it.get("trackName", ""))
+        ]
         if not synced:
             continue
         if duration:

@@ -246,7 +246,7 @@ def download_song(url: str, dest_dir: str, file_stem: str) -> str:
     t0 = time.monotonic()
     ffmpeg_path = _find_tool("ffmpeg")
     has_ffmpeg = bool(ffmpeg_path)
-    opts = {
+    base_opts = {
         **_QUIET,
         "skip_download": False,
         "noplaylist": True,
@@ -254,34 +254,47 @@ def download_song(url: str, dest_dir: str, file_stem: str) -> str:
         "http_headers": {"User-Agent": cfg.VLC_USER_AGENT},
     }
     if has_ffmpeg:
-        opts["ffmpeg_location"] = os.path.dirname(ffmpeg_path)
-        opts["format"] = (
+        base_opts["ffmpeg_location"] = os.path.dirname(ffmpeg_path)
+        base_opts["format"] = (
             "bv*[height<=720][vcodec^=avc1]+ba[ext=m4a]/"
             "bv*[height<=720]+ba/b[ext=mp4][height<=720]/b[height<=720]"
         )
-        opts["merge_output_format"] = "mp4"
+        base_opts["merge_output_format"] = "mp4"
     else:
-        opts["format"] = (
+        base_opts["format"] = (
             "best[ext=mp4][height<=720][acodec!=none]/"
             "best[height<=720][acodec!=none]/best"
         )
 
-    with yt_dlp.YoutubeDL(opts) as ydl:
-        info = ydl.extract_info(url, download=True)
-        path = ydl.prepare_filename(info)
-
-    if has_ffmpeg:
-        mp4_path = os.path.splitext(path)[0] + ".mp4"
-        if os.path.isfile(mp4_path):
-            path = mp4_path
-
-    if not os.path.isfile(path):
-        raise RuntimeError(f"Downloaded file not found: {path}")
-
-    elapsed_ms = int((time.monotonic() - t0) * 1000)
-    size_mb = os.path.getsize(path) / (1024 * 1024)
-    _log.info("download_song OK in %dms (%.1f MB) -> %s", elapsed_ms, size_mb, os.path.basename(path))
-    return path
+    last_exc = None
+    for clients in (None, ["web"], ["android_vr"]):
+        opts = dict(base_opts)
+        if clients:
+            opts["extractor_args"] = {"youtube": {"player_client": clients}}
+        try:
+            with yt_dlp.YoutubeDL(opts) as ydl:
+                info = ydl.extract_info(url, download=True)
+                path = ydl.prepare_filename(info)
+            if has_ffmpeg:
+                mp4_path = os.path.splitext(path)[0] + ".mp4"
+                if os.path.isfile(mp4_path):
+                    path = mp4_path
+            if os.path.isfile(path):
+                elapsed_ms = int((time.monotonic() - t0) * 1000)
+                size_mb = os.path.getsize(path) / (1024 * 1024)
+                _log.info(
+                    "download_song OK in %dms (%.1f MB, client=%s) -> %s",
+                    elapsed_ms,
+                    size_mb,
+                    clients,
+                    os.path.basename(path),
+                )
+                return path
+            last_exc = RuntimeError(f"Downloaded file not found: {path}")
+        except Exception as exc:
+            last_exc = exc
+            continue
+    raise RuntimeError(f"download_song failed: {last_exc}")
 
 
 def video_duration(url: str) -> float:

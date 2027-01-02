@@ -46,6 +46,9 @@ class SongMixin:
         self._song_reloading = False
         self._stop_lyrics_loop()
         self._hide_lyrics()
+        if getattr(self, "_pitch_timer", None):
+            self.root.after_cancel(self._pitch_timer)
+            self._pitch_timer = None
         for attr in ("_song_start_timer", "_song_health_timer"):
             timer = getattr(self, attr)
             if timer:
@@ -267,9 +270,17 @@ class SongMixin:
             and self.player.audio_get_track() == -1
         song["_health_no_audio"] = \
             song.get("_health_no_audio", 0) + 1 if no_audio else 0
+        # Near the end of a song (silent outro / end card), split audio tracks
+        # often finish a few seconds before the video track. Never treat that
+        # as mid-song audio loss or reload the final few seconds in a loop.
+        length_ms = self.player.get_length() or 0
+        dur_s = float(song.get("duration") or 0)
+        total_ms = length_ms if length_ms > 0 else int(dur_s * 1000)
+        near_end = total_ms > 0 and pos >= max(0, total_ms - 25000)
+
         # Audio decoding stalled while video/position advance.
         audio_stalled = False
-        if self.song_state == "playing" and state == self.vlc.State.Playing \
+        if not near_end and self.song_state == "playing" and state == self.vlc.State.Playing \
                 and pos > prev_pos >= 0 \
                 and self.player.audio_get_track() != -1 \
                 and not self.player.audio_get_mute() \
@@ -280,8 +291,11 @@ class SongMixin:
                 song["_audio_stat"] = count
         song["_audio_stall"] = \
             song.get("_audio_stall", 0) + 1 if audio_stalled else 0
-        if song["_health_no_audio"] >= 2 or song["_health_stall"] >= 3 \
-                or song["_audio_stall"] >= 3:
+        if not near_end and (
+            song["_health_no_audio"] >= 2
+            or song["_health_stall"] >= 3
+            or song["_audio_stall"] >= 3
+        ):
             resume = song.get("_resume_pos_s") or max(pos, 0) / 1000.0
             self._reload_song_audio(song, resume, attempt)
             return

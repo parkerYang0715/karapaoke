@@ -145,24 +145,32 @@ class ControlsMixin:
             sign = "+" if self.pitch_shift > 0 else ""
             self.pitch_var.set(f"{sign}{self.pitch_shift}")
 
+    def _schedule_pitch_reload(self):
+        timer = getattr(self, "_pitch_timer", None)
+        if timer:
+            self.root.after_cancel(timer)
+        sign = "+" if self.pitch_shift > 0 else ""
+        self._status(f"Key: {sign}{self.pitch_shift} semitones")
+        # Debounce rapid +/- clicks (400ms) so VLC only reloads once.
+        self._pitch_timer = self.root.after(400, self._apply_pitch_reload)
+
     def _change_pitch(self, delta: int):
         new_pitch = max(-6, min(6, self.pitch_shift + delta))
         if new_pitch == self.pitch_shift:
             return
         self.pitch_shift = new_pitch
         self._update_pitch_ui()
-        self._apply_pitch_reload()
+        self._schedule_pitch_reload()
 
     def _reset_pitch(self):
         if self.pitch_shift == 0:
             return
         self.pitch_shift = 0
         self._update_pitch_ui()
-        self._apply_pitch_reload()
+        self._schedule_pitch_reload()
 
     def _apply_pitch_reload(self):
-        sign = "+" if self.pitch_shift > 0 else ""
-        self._status(f"Key: {sign}{self.pitch_shift} semitones")
+        self._pitch_timer = None
         if (
             self.mode != "song"
             or not self.current_song
