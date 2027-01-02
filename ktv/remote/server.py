@@ -150,6 +150,9 @@ class RemoteServerMixin:
             "paused": paused,
             "now_playing": self.now_playing_var.get() if hasattr(self, "now_playing_var") else "",
             "volume": self.volume_var.get() if hasattr(self, "volume_var") else 80,
+            "pitch_shift": getattr(self, "pitch_shift", 0),
+            "lyrics_enabled": getattr(self, "lyrics_enabled", True),
+            "lyrics_offset_s": getattr(self, "lyrics_offset_s", 0.0),
             "queue": [
                 {"title": s.get("title", ""), "url": s.get("url", ""), "duration": s.get("duration")}
                 for s in list(self.queue)
@@ -205,6 +208,20 @@ class RemoteServerMixin:
                 self._refresh_queue_view()
                 if idx == 0:
                     self._prefetch_queue_next()
+        elif action == "pitch_down":
+            self._change_pitch(-1)
+        elif action == "pitch_up":
+            self._change_pitch(1)
+        elif action == "pitch_reset":
+            self._reset_pitch()
+        elif action == "lyrics_toggle":
+            self._toggle_lyrics()
+        elif action == "lyrics_earlier":
+            self._adjust_lyrics_offset(-0.5)
+        elif action == "lyrics_later":
+            self._adjust_lyrics_offset(0.5)
+        elif action == "lyrics_reset":
+            self._adjust_lyrics_offset(0)
 
     def _show_remote_dialog(self):
         """Show a popup with the LAN URL and scannable QR Code for phone ordering."""

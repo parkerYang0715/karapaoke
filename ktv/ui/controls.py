@@ -140,6 +140,48 @@ class ControlsMixin:
         self.player.audio_set_volume(vol)
         self.player.audio_set_mute(False)
 
+    def _update_pitch_ui(self):
+        if hasattr(self, "pitch_var"):
+            sign = "+" if self.pitch_shift > 0 else ""
+            self.pitch_var.set(f"{sign}{self.pitch_shift}")
+
+    def _change_pitch(self, delta: int):
+        new_pitch = max(-6, min(6, self.pitch_shift + delta))
+        if new_pitch == self.pitch_shift:
+            return
+        self.pitch_shift = new_pitch
+        self._update_pitch_ui()
+        self._apply_pitch_reload()
+
+    def _reset_pitch(self):
+        if self.pitch_shift == 0:
+            return
+        self.pitch_shift = 0
+        self._update_pitch_ui()
+        self._apply_pitch_reload()
+
+    def _apply_pitch_reload(self):
+        sign = "+" if self.pitch_shift > 0 else ""
+        self._status(f"Key: {sign}{self.pitch_shift} semitones")
+        if (
+            self.mode != "song"
+            or not self.current_song
+            or not self._current_song_media
+        ):
+            return
+        song = self.current_song
+        stream_url, audio_url = self._current_song_media
+        pos_ms = self.player.get_time()
+        pos_s = (pos_ms / 1000.0) if (pos_ms and pos_ms > 0) else (song.get("_resume_pos_s") or 0.0)
+        attempt = self._begin_song_attempt(song, cfg.SONG_START_TIMEOUT_S)
+        self._start_vlc_playback(
+            stream_url,
+            song,
+            audio_url,
+            start=pos_s if pos_s > 0.5 else None,
+            attempt=attempt,
+        )
+
     @staticmethod
     def _format_duration(seconds) -> str:
         if not seconds:

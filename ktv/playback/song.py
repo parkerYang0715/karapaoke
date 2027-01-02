@@ -44,6 +44,8 @@ class SongMixin:
         self.is_playing = False
         self._song_vlc_started = False
         self._song_reloading = False
+        self._stop_lyrics_loop()
+        self._hide_lyrics()
         for attr in ("_song_start_timer", "_song_health_timer"):
             timer = getattr(self, attr)
             if timer:
@@ -82,6 +84,10 @@ class SongMixin:
     def _play_next(self):
         if not self.queue:
             self._end_song_attempt()
+            self._clear_lyrics()
+            self._current_song_media = None
+            self.pitch_shift = 0
+            self._update_pitch_ui()
             self.mode = "bg"
             self.current_song = None
             self.transition_active = False
@@ -91,6 +97,11 @@ class SongMixin:
             return
         song = self.queue.pop(0)
         self._refresh_queue_view()
+        self.pitch_shift = 0
+        self._update_pitch_ui()
+        self._adjust_lyrics_offset(0)
+        self._clear_lyrics()
+        self._current_song_media = None
         song["_retries"] = 0
         song["_audio_reloads"] = 0
         song["_resume_pos_s"] = None  # only this song's positions count
@@ -154,9 +165,16 @@ class SongMixin:
                 self._playback_error(
                     song, "VLC could not start playback", attempt)
 
-        token = self._load_media(stream_url, audio_url, start=start,
-                                 on_result=on_result)
+        self._current_song_media = (stream_url, audio_url)
+        token = self._load_media(
+            stream_url,
+            audio_url,
+            start=start,
+            on_result=on_result,
+            pitch_shift=self.pitch_shift,
+        )
         self._schedule_song_health(song, attempt, token)
+        self._load_song_lyrics(song)
         self._prefetch_queue_next()  # resolve next while this plays
         self.now_playing_var.set(f"Loading: {song['title']}")
         self.pause_btn.config(text="⏸ Pause")

@@ -98,6 +98,8 @@ $PyInstallerArgs = @(
     "--name", $AppName,
     "--collect-all", "yt_dlp",
     "--collect-submodules", "ktv",
+    "--collect-data", "pykakasi",
+    "--collect-data", "pypinyin",
     "--hidden-import", "vlc",
     "--hidden-import", "ktv_settings",
     "--hidden-import", "tkinter"

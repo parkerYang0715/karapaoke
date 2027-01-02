@@ -208,6 +208,7 @@ class StreamMixin:
         end=None,
         caching_ms: int | None = None,
         on_result=None,
+        pitch_shift: int = 0,
     ) -> int:
         """Queue stop/load/play on the VLC worker; returns the play token.
 
@@ -226,8 +227,10 @@ class StreamMixin:
         is_http = video_url.startswith("http")
         self.video_surface.tkraise()
         self.caption_label.lift()
+        if hasattr(self, "lyrics_label") and self.lyrics_label.cget("text"):
+            self.lyrics_label.lift()
         self.log.info(
-            "Scheduling VLC load (token=%d, mode=%s, start=%s, end=%s, local=%s, split=%s, cache=%dms)",
+            "Scheduling VLC load (token=%d, mode=%s, start=%s, end=%s, local=%s, split=%s, cache=%dms, pitch=%+d)",
             token,
             self.mode,
             start,
@@ -235,6 +238,7 @@ class StreamMixin:
             not is_http,
             bool(audio_url),
             cache_ms if is_http else 150,
+            pitch_shift,
         )
 
         def do_load():
@@ -262,6 +266,9 @@ class StreamMixin:
                 media.add_option(f":start-time={start:.1f}")
             if end:
                 media.add_option(f":stop-time={end:.1f}")
+            if pitch_shift:
+                media.add_option(":audio-filter=scaletempo_pitch")
+                media.add_option(f":pitch-shift={pitch_shift:.1f}")
             self.player.set_hwnd(hwnd)
             self.player.set_media(media)
             result = self.player.play()  # 0 = started, -1 = VLC refused

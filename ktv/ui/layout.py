@@ -195,6 +195,7 @@ class LayoutMixin:
         parent.rowconfigure(0, weight=1)  # video viewport (expandable)
         parent.rowconfigure(1, weight=0)  # now-playing title (fixed)
         parent.rowconfigure(2, weight=0)  # playback controls (fixed)
+        parent.rowconfigure(3, weight=0)  # key & romanized lyrics bar (fixed)
 
         # Single video surface bound to the single VLC player
         self.video_frame = tk.Frame(parent, bg="black", relief=tk.SUNKEN, borderwidth=2)
@@ -222,11 +223,25 @@ class LayoutMixin:
         # NW anchor keeps long 下一首 titles from clipping off the left.
         self.caption_label.place(relx=0.2, rely=0.2, anchor=tk.NW)
 
-        # Wrap long captions automatically when the video pane shrinks
-        self.video_frame.bind(
-            "<Configure>",
-            lambda e: self.caption_label.config(wraplength=max(200, e.width - 40)),
+        # Bottom-center: synced romanized lyrics overlay (shown during song)
+        self.lyrics_label = tk.Label(
+            self.video_frame,
+            text="",
+            font=("Segoe UI", 16, "bold"),
+            bg="#0b1020",
+            fg="#7dd3fc",
+            justify=tk.CENTER,
+            padx=12,
+            pady=4,
         )
+
+        # Wrap long captions & lyrics automatically when the video pane shrinks
+        def _on_video_resize(e):
+            w = max(200, e.width - 40)
+            self.caption_label.config(wraplength=w)
+            self.lyrics_label.config(wraplength=w)
+
+        self.video_frame.bind("<Configure>", _on_video_resize)
 
         # Row 1: Now playing title (dedicated row so long titles never push buttons off-screen)
         self.now_playing_var = tk.StringVar(value="Nothing playing")
@@ -278,6 +293,40 @@ class LayoutMixin:
         )
         vol_slider.grid(row=0, column=5, sticky="ew", padx=(2, 0))
         self.player.audio_set_volume(80)
+
+        # Row 3: Key (pitch shift) & Romanized Lyrics controls
+        ktv_bar = ttk.Frame(parent)
+        ktv_bar.grid(row=3, column=0, sticky="ew", padx=5, pady=(0, 5))
+
+        ttk.Label(ktv_bar, text="Key:").pack(side=tk.LEFT, padx=(0, 3))
+        ttk.Button(
+            ktv_bar, text="♭ -1", width=5, command=lambda: self._change_pitch(-1)
+        ).pack(side=tk.LEFT, padx=1)
+        self.pitch_var = tk.StringVar(value="0")
+        ttk.Button(
+            ktv_bar, textvariable=self.pitch_var, width=4, command=self._reset_pitch
+        ).pack(side=tk.LEFT, padx=1)
+        ttk.Button(
+            ktv_bar, text="♯ +1", width=5, command=lambda: self._change_pitch(1)
+        ).pack(side=tk.LEFT, padx=(1, 10))
+
+        self.lyrics_toggle_btn = ttk.Button(
+            ktv_bar, text="🔤 拼音: 開", command=self._toggle_lyrics
+        )
+        self.lyrics_toggle_btn.pack(side=tk.LEFT, padx=(0, 3))
+        ttk.Button(
+            ktv_bar, text="-0.5s", width=5, command=lambda: self._adjust_lyrics_offset(-0.5)
+        ).pack(side=tk.LEFT, padx=1)
+        self.lyrics_offset_var = tk.StringVar(value="0.0s")
+        ttk.Button(
+            ktv_bar,
+            textvariable=self.lyrics_offset_var,
+            width=6,
+            command=lambda: self._adjust_lyrics_offset(0),
+        ).pack(side=tk.LEFT, padx=1)
+        ttk.Button(
+            ktv_bar, text="+0.5s", width=5, command=lambda: self._adjust_lyrics_offset(0.5)
+        ).pack(side=tk.LEFT, padx=1)
 
     def _refresh_history_view(self):
         if not hasattr(self, "history_tree"):

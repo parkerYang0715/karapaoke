@@ -132,6 +132,24 @@ MOBILE_HTML = r"""<!DOCTYPE html>
     gap: 10px;
     font-size: 12px;
     color: var(--muted);
+    margin-bottom: 8px;
+  }
+  .ktv-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 6px;
+    flex-wrap: wrap;
+  }
+  .ktv-group {
+    display: flex;
+    align-items: center;
+    gap: 4px;
+  }
+  .btn-xs {
+    padding: 5px 8px;
+    font-size: 11.5px;
+    border-radius: 7px;
   }
   .vol-row input[type=range] {
     flex: 1;
@@ -273,6 +291,18 @@ MOBILE_HTML = r"""<!DOCTYPE html>
     <input type="range" id="volSlider" min="0" max="100" value="80" oninput="onVolInput(this.value)" />
     <span id="volVal" style="min-width:30px; text-align:right;">80</span>
   </div>
+  <div class="ktv-row">
+    <div class="ktv-group">
+      <button class="btn-xs" onclick="sendCtrl('pitch_down')">♭ -1</button>
+      <button class="btn-xs btn-top" id="pitchBtn" onclick="sendCtrl('pitch_reset')">Key 0</button>
+      <button class="btn-xs" onclick="sendCtrl('pitch_up')">♯ +1</button>
+    </div>
+    <div class="ktv-group">
+      <button class="btn-xs btn-primary" id="lyricsBtn" onclick="sendCtrl('lyrics_toggle')">🔤 拼音: 開</button>
+      <button class="btn-xs" onclick="sendCtrl('lyrics_earlier')">-0.5s</button>
+      <button class="btn-xs" onclick="sendCtrl('lyrics_later')">+0.5s</button>
+    </div>
+  </div>
 </header>
 
 <div class="container">
@@ -352,6 +382,10 @@ const I18N = {
     toastFav: '★ 已加入收藏',
     toastRemove: '✕ 已移除歌曲',
     toastMoveTop: '⚡ 已移至下一首',
+    lyricsOn: '🔤 拼音: 開',
+    lyricsOff: '🔤 拼音: 關',
+    toastPitch: '🎵 已調整 Key',
+    toastLyrics: '🔤 已更新羅馬拼音設定',
   },
   en: {
     pageTitle: 'Karapaoke Mobile Remote',
@@ -398,6 +432,10 @@ const I18N = {
     toastFav: '★ Added to Favorites',
     toastRemove: '✕ Removed from Queue',
     toastMoveTop: '⚡ Moved to Next',
+    lyricsOn: '🔤 Romaji: ON',
+    lyricsOff: '🔤 Romaji: OFF',
+    toastPitch: '🎵 Key updated',
+    toastLyrics: '🔤 Lyrics updated',
   }
 };
 
@@ -509,6 +547,11 @@ function renderHeader() {
   document.getElementById('pauseBtn').textContent = state.paused ? t('resume') : t('pause');
   const qEl = document.getElementById('qCount');
   if (qEl) qEl.textContent = (state.queue || []).length;
+  const p = Number(state.pitch_shift || 0);
+  const pBtn = document.getElementById('pitchBtn');
+  if (pBtn) pBtn.textContent = `Key ${p > 0 ? '+' + p : p}`;
+  const lBtn = document.getElementById('lyricsBtn');
+  if (lBtn) lBtn.textContent = state.lyrics_enabled === false ? t('lyricsOff') : t('lyricsOn');
   if (!volDragging && typeof state.volume === 'number') {
     document.getElementById('volSlider').value = state.volume;
     document.getElementById('volVal').textContent = state.volume;
@@ -686,6 +729,12 @@ async function sendCtrl(action, value) {
         favorite: t('toastFav'),
         remove: t('toastRemove'),
         move_top: t('toastMoveTop'),
+        pitch_down: t('toastPitch'),
+        pitch_up: t('toastPitch'),
+        pitch_reset: t('toastPitch'),
+        lyrics_toggle: t('toastLyrics'),
+        lyrics_earlier: t('toastLyrics'),
+        lyrics_later: t('toastLyrics'),
       };
       if (labels[action]) showToast(labels[action]);
       setTimeout(fetchState, 250);

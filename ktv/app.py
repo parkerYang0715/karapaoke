@@ -12,6 +12,7 @@ import tkinter as tk
 from tkinter import messagebox
 
 import ktv_settings as cfg
+from ktv.lyrics import LyricsMixin
 from ktv.media import load_vlc
 from ktv.playback import BgmMixin, GapMixin, SongMixin, StreamMixin
 from ktv.remote import RemoteServerMixin
@@ -38,6 +39,7 @@ class KaraokeApp(
     BgmMixin,
     GapMixin,
     SongMixin,
+    LyricsMixin,
     RemoteServerMixin,
 ):
     """Desktop YouTube Karaoke Player with a single VLC instance/player and queue prefetch."""
@@ -102,6 +104,14 @@ class KaraokeApp(
         self._media_active = False
         self._song_health_timer = None
         self._song_reloading = False
+        self.pitch_shift = 0  # semitones (-6..+6) for current song
+        self._current_song_media = None  # (stream_url, audio_url) for pitch reload
+        self.lyrics_enabled = True
+        self.lyrics_offset_s = 0.0
+        self._lyrics_lines: list = []
+        self._lyrics_times: list = []
+        self._lyrics_timer = None
+        self._lyrics_song_url = None
         self.fullscreen = False
 
         # Logger (writes karaoke.log beside karaoke_data.json)

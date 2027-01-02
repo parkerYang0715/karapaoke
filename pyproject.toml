@@ -6,6 +6,8 @@ readme = "README.md"
 license = { file = "LICENSE" }
 requires-python = ">=3.10"
 dependencies = [
+    "pykakasi>=2.3.0",
+    "pypinyin>=0.53.0",
     "python-vlc>=3.0.20123",
     "segno>=1.6.1",
     "yt-dlp>=2025.1.15",
