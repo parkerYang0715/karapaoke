@@ -126,6 +126,8 @@ FORMAT_SELECTOR_SPLIT = (
 # Combined attempts all run before split input-slave ones (split audio
 # can stall silently while video keeps playing): last resort only.
 YT_CLIENT_ATTEMPTS = [
+    (None, FORMAT_SELECTOR_SPLIT),
+    (None, FORMAT_SELECTOR),
     (["web_safari"], FORMAT_SELECTOR),
     (["tv"], FORMAT_SELECTOR),
     (["mweb"], FORMAT_SELECTOR),
@@ -134,10 +136,8 @@ YT_CLIENT_ATTEMPTS = [
     (["ios"], FORMAT_SELECTOR),
     (["android"], FORMAT_SELECTOR),
     (["android_vr"], FORMAT_SELECTOR),
-    (None, FORMAT_SELECTOR),
     (["web"], FORMAT_SELECTOR_SPLIT),
     (["android_vr"], FORMAT_SELECTOR_SPLIT),
-    (None, FORMAT_SELECTOR_SPLIT),
 ]
 VLC_USER_AGENT = "VLC/3.0.20 LibVLC/3.0.20"
 # --avcodec-hw=none avoids D3D11VA driver hangs when rapidly switching

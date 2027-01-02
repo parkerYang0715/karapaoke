@@ -147,16 +147,8 @@ def extract_stream(url: str) -> tuple[str, str | None, str]:
     global _last_good_attempt
     attempts = list(cfg.YT_CLIENT_ATTEMPTS)
     if _last_good_attempt is not None and _last_good_attempt in attempts:
-        # Promote last-good only inside its class: a split success must
-        # never jump ahead of untried combined attempts.
-        split = cfg.FORMAT_SELECTOR_SPLIT
-        combined = [a for a in attempts if a[1] != split]
-        split_attempts = [a for a in attempts if a[1] == split]
-        for group in (combined, split_attempts):
-            if _last_good_attempt in group:
-                group.remove(_last_good_attempt)
-                group.insert(0, _last_good_attempt)
-        attempts = combined + split_attempts
+        attempts.remove(_last_good_attempt)
+        attempts.insert(0, _last_good_attempt)
 
     t0 = time.monotonic()
     deadline = t0 + cfg.EXTRACT_DEADLINE_S
