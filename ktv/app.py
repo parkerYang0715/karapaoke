@@ -1,6 +1,10 @@
 """Main KaraokeApp composition and application bootstrap (single VLC engine)."""
 
+import logging
+import os
+import queue
 import sys
+import threading
 import tkinter as tk
 from tkinter import messagebox
 
@@ -71,6 +75,20 @@ class KaraokeApp(
         self._song_reloading = False
         self.fullscreen = False
 
+        # Logger (writes karaoke.log beside karaoke_data.json)
+        self._init_logger()
+
+        # Serialized VLC command worker thread:
+        # Calling libvlc stop()/set_media() on the Tkinter main thread
+        # deadlocks on Windows because VLC's vout teardown sends synchronous
+        # Win32 SendMessage calls to the parent HWND. Offloading stop/load
+        # to a dedicated worker keeps root.mainloop() pumping messages.
+        self._vlc_queue: queue.Queue = queue.Queue()
+        self._vlc_thread = threading.Thread(
+            target=self._vlc_worker_loop, name="vlc-worker", daemon=True
+        )
+        self._vlc_thread.start()
+
         # Persistent data
         self.history: list[dict] = []
         self.favorites: list[dict] = []
@@ -98,11 +116,41 @@ class KaraokeApp(
         self.root.update()
         self._bind_surfaces()
         self._set_caption(cfg.START_MESSAGE)
-        self.root.after(500, self._load_bgm_list)
+        self.root.after(50, self._startup_bgm)
+
+    def _init_logger(self):
+        log_path = os.path.join(
+            os.path.dirname(self._data_path()), "karaoke.log"
+        )
+        self.log = logging.getLogger("karapaoke")
+        self.log.setLevel(logging.INFO)
+        if not self.log.handlers:
+            try:
+                handler = logging.FileHandler(log_path, encoding="utf-8")
+                handler.setFormatter(
+                    logging.Formatter("%(asctime)s [%(levelname)s] %(message)s")
+                )
+                self.log.addHandler(handler)
+            except OSError:
+                self.log.addHandler(logging.NullHandler())
+        self.log.info("=== KaraokeApp started (single VLC + worker thread) ===")
+
+    def _vlc_worker_loop(self):
+        while True:
+            fn = self._vlc_queue.get()
+            try:
+                fn()
+            except Exception as exc:
+                self.log.exception("VLC worker error: %s", exc)
+
+    def _post_vlc(self, fn):
+        self._vlc_queue.put(fn)
 
     def _on_player_end(self):
         if not self._media_active:
             return
+        self.log.info("VLC EndReached (mode=%s, is_playing=%s, gap=%s)",
+                      self.mode, self.is_playing, self.gap_playing)
         if self.mode == "song" and self.is_playing:
             self._on_song_end()
         elif self.mode == "gap" and self.gap_playing:
@@ -113,6 +161,8 @@ class KaraokeApp(
     def _on_player_error(self):
         if not self._media_active:
             return
+        self.log.warning("VLC EncounteredError (mode=%s, is_playing=%s, gap=%s)",
+                         self.mode, self.is_playing, self.gap_playing)
         if self.mode == "song" and self.is_playing and self.current_song:
             self._on_song_error()
         elif self.mode == "gap" and self.gap_playing:

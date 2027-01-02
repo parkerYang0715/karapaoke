@@ -1,5 +1,6 @@
-"""Stream URL cache, background prefetching, and single-VLC media loading."""
+"""Stream URL cache, background prefetching, and deadlock-safe single-VLC loader."""
 
+import os
 import threading
 import time
 
@@ -12,6 +13,9 @@ class StreamMixin:
 
     def _get_stream(self, url: str):
         """Return (video_url, audio_url, title), cached for STREAM_CACHE_TTL_S."""
+        if url and not url.startswith("http") and os.path.isfile(url):
+            title = os.path.splitext(os.path.basename(url))[0]
+            return url, None, title
         hit = self._stream_cache.get(url)
         if hit and time.time() - hit[0] < cfg.STREAM_CACHE_TTL_S:
             return hit[1]
@@ -24,7 +28,7 @@ class StreamMixin:
         self._stream_cache.pop(url, None)
 
     def _prefetch(self, url: str):
-        if not url:
+        if not url or not url.startswith("http"):
             return
         hit = self._stream_cache.get(url)
         if hit and time.time() - hit[0] < cfg.STREAM_CACHE_TTL_S:
@@ -49,33 +53,85 @@ class StreamMixin:
             self._prefetch(self.queue[0].get("url", ""))
 
     def _stop_player(self):
-        """Stop the single VLC player while ignoring any trailing end/error events."""
+        """Stop the single VLC player off the UI thread to prevent Win32 HWND deadlocks."""
         self._media_active = False
         self._play_token += 1
-        self.player.stop()
+        token = self._play_token
+        self.log.info("Scheduling VLC stop (token=%d, mode=%s)", token, self.mode)
 
-    def _load_media(self, video_url, audio_url=None, start=None, end=None):
+        def do_stop():
+            if token != self._play_token:
+                return
+            self.player.stop()
+
+        self._post_vlc(do_stop)
+
+    def _load_media(
+        self,
+        video_url,
+        audio_url=None,
+        start=None,
+        end=None,
+        caching_ms: int | None = None,
+    ):
         self._play_token += 1
         token = self._play_token
-        self._media_active = True
-
-        media = self.vlc_instance.media_new(video_url)
-        media.add_option(f":network-caching={cfg.NETWORK_CACHING_MS}")
-        media.add_option(f":http-user-agent={cfg.VLC_USER_AGENT}")
-        if audio_url:
-            media.add_option(f":input-slave={audio_url}")
-        if start:
-            media.add_option(f":start-time={start:.1f}")
-        if end:
-            media.add_option(f":stop-time={end:.1f}")
+        self._media_active = False  # armed once VLC starts the new media
 
         self.root.update_idletasks()
-        self.player.set_hwnd(self.video_surface.winfo_id())
+        hwnd = self.video_surface.winfo_id()
+        vol = self.volume_var.get()
+        cache_ms = cfg.NETWORK_CACHING_MS if caching_ms is None else caching_ms
         self.video_surface.tkraise()
         self.caption_label.lift()
-        self.player.set_media(media)
-        self.player.play()
-        # Volume/mute set before play() are dropped (no audio output yet).
+        self.log.info(
+            "Scheduling VLC load (token=%d, mode=%s, start=%s, end=%s, split=%s, cache=%dms)",
+            token,
+            self.mode,
+            start,
+            end,
+            bool(audio_url),
+            cache_ms,
+        )
+
+        def do_load():
+            if token != self._play_token:
+                return
+            # Stop active playback on worker thread (skip redundant stop if already ended/stopped)
+            state = self.player.get_state()
+            if state not in (
+                self.vlc.State.NothingSpecial,
+                self.vlc.State.Stopped,
+                self.vlc.State.Ended,
+            ):
+                self.player.stop()
+            if token != self._play_token:
+                return
+            media = self.vlc_instance.media_new(video_url)
+            if video_url.startswith("http"):
+                media.add_option(f":network-caching={cache_ms}")
+                media.add_option(f":http-user-agent={cfg.VLC_USER_AGENT}")
+            else:
+                media.add_option(":file-caching=150")
+            if audio_url:
+                media.add_option(f":input-slave={audio_url}")
+            if start:
+                media.add_option(f":start-time={start:.1f}")
+            if end:
+                media.add_option(f":stop-time={end:.1f}")
+            self.player.set_hwnd(hwnd)
+            self.player.set_media(media)
+            self.player.play()
+            self.player.audio_set_mute(False)
+            self.player.audio_set_volume(vol)
+            self._ui(self._on_media_started, token)
+
+        self._post_vlc(do_load)
+
+    def _on_media_started(self, token: int):
+        if token != self._play_token:
+            return
+        self._media_active = True
         self._assert_audio()
         self.root.after(
             600, lambda: self._assert_audio() if token == self._play_token else None

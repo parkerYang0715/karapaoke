@@ -4,12 +4,17 @@ Every function here performs network I/O via yt-dlp / urllib and must be called
 off the Tkinter UI thread.
 """
 
+import logging
+import time
 import urllib.request
 
 import yt_dlp
 
 import ktv_settings as cfg
 from ktv_settings import clean_title
+
+_log = logging.getLogger("karapaoke")
+_last_good_attempt: tuple | None = None
 
 
 class _SilentLogger:
@@ -84,12 +89,20 @@ def _url_opens(url: str) -> bool:
 def extract_stream(url: str) -> tuple[str, str | None, str]:
     """Return (video_url, audio_url, title) to play a YouTube video; audio_url is None for a combined stream.
 
-    Tries cfg.YT_CLIENT_ATTEMPTS in order — combined H.264 audio+video
-    clients first, avoiding VISIONOS URLs that 403 in VLC — and validates
-    each candidate URL before returning it.
+    Tries the most recently successful (player_client, format) first, then
+    falls through cfg.YT_CLIENT_ATTEMPTS, validating each candidate URL
+    with a Range probe before returning it.
     """
+    global _last_good_attempt
+    attempts = list(cfg.YT_CLIENT_ATTEMPTS)
+    if _last_good_attempt is not None:
+        attempts = [_last_good_attempt] + [
+            a for a in attempts if a != _last_good_attempt
+        ]
+
+    t0 = time.monotonic()
     last_exc = None
-    for clients, fmt in cfg.YT_CLIENT_ATTEMPTS:
+    for idx, (clients, fmt) in enumerate(attempts, 1):
         opts = {
             **_QUIET,
             # Prefer H.264 video: AV1 can fail to decode on some graphics chips when several videos are open
@@ -116,6 +129,15 @@ def extract_stream(url: str) -> tuple[str, str | None, str]:
             video_url = info.get("url")
 
         if video_url and _url_opens(video_url) and (not audio_url or _url_opens(audio_url)):
+            _last_good_attempt = (clients, fmt)
+            elapsed_ms = int((time.monotonic() - t0) * 1000)
+            _log.info(
+                "extract_stream OK in %dms (attempt #%d, client=%s, split=%s)",
+                elapsed_ms,
+                idx,
+                clients,
+                bool(audio_url),
+            )
             return video_url, audio_url, info.get("title") or "Background music"
         last_exc = RuntimeError(f"Stream URL rejected (403?) via {clients}")
     raise RuntimeError(f"Could not extract a playable stream URL: {last_exc}")

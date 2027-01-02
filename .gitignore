@@ -9,3 +9,6 @@ venv/
 build/
 dist/
 *.spec
+
+# Runtime logs
+*.log

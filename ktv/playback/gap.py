@@ -1,10 +1,31 @@
 """Inter-song gap clip URL prefetch, single-player playback, and BGM fallback."""
 
 import random
+import struct
 import threading
 
 import ktv_settings as cfg
 from ktv.media import video_duration
+
+
+def _local_mp4_duration(path: str) -> float:
+    """Read duration in seconds from an MP4 file's moov/mvhd box (0 if unavailable)."""
+    try:
+        with open(path, "rb") as f:
+            data = f.read()
+        idx = data.find(b"mvhd")
+        if idx < 0 or idx + 24 > len(data):
+            return 0.0
+        version = data[idx + 4]
+        if version == 0 and idx + 24 <= len(data):
+            timescale, duration = struct.unpack(">II", data[idx + 16:idx + 24])
+        elif version == 1 and idx + 36 <= len(data):
+            timescale, duration = struct.unpack(">IQ", data[idx + 24:idx + 36])
+        else:
+            return 0.0
+        return float(duration) / float(timescale) if timescale else 0.0
+    except OSError:
+        return 0.0
 
 
 class GapMixin:
@@ -28,9 +49,25 @@ class GapMixin:
             try:
                 if source.startswith("http"):
                     video_url, audio_url, _t = self._get_stream(source)
-                    duration = video_duration(source) or 60
+                    dur_cache = getattr(self, "_gap_durations", None)
+                    if dur_cache is None:
+                        dur_cache = {}
+                        self._gap_durations = dur_cache
+                    duration = dur_cache.get(source)
+                    if duration is None:
+                        duration = video_duration(source) or 60
+                        dur_cache[source] = duration
                 else:
-                    video_url, audio_url, duration = source, None, 0
+                    video_url = source
+                    audio_url = None
+                    dur_cache = getattr(self, "_gap_durations", None)
+                    if dur_cache is None:
+                        dur_cache = {}
+                        self._gap_durations = dur_cache
+                    duration = dur_cache.get(source)
+                    if duration is None:
+                        duration = _local_mp4_duration(source)
+                        dur_cache[source] = duration
             except Exception:
                 self._gap_prepare_failures = getattr(self, "_gap_prepare_failures", 0) + 1
                 self._forget_stream(source)
@@ -80,26 +117,47 @@ class GapMixin:
             length = pre.get("length", cfg.GAP_SECONDS)
             start = pre.get("start") or 0
             end = start + length if length else None
-            self._load_media(pre["video_url"], pre["audio_url"], start=start or None, end=end)
+            self._load_media(
+                pre["video_url"],
+                pre["audio_url"],
+                start=start or None,
+                end=end,
+                caching_ms=cfg.GAP_NETWORK_CACHING_MS,
+            )
             self.gap_playing = True
             token = self._play_token
+            # Let VLC's :stop-time + MediaPlayerEndReached finish after the
+            # full 10s of actual playback; keep a generous safety timeout only
+            # in case EndReached never fires (accounts for remote open/seek).
             self.gap_timer = self.root.after(
-                int((length + 2.5) * 1000),
+                int((length + 8.0) * 1000),
                 self._finish_song_transition,
-            )  # safety timer
-            self.root.after(3000, lambda: self._gap_check(token))
-            self.root.after(int(length * 1000), lambda: self._gap_watch_end(token))
+            )
+            self.root.after(4000, lambda: self._gap_check(token))
         else:
             self._transition_bgm_fallback()
 
     def _gap_check(self, token: int):
-        """No sound 3s into the clip -> BGM fills the transition."""
+        """Fallback to BGM only if the gap clip truly failed/stalled after opening."""
         if self.mode == "gap" and self.gap_playing and token == self._play_token:
-            if (
-                self.player.get_state()
-                not in (self.vlc.State.Playing, self.vlc.State.Buffering)
-                or self.player.audio_get_volume() <= 0
-            ):
+            state = self.player.get_state()
+            vol = self.player.audio_get_volume()
+            # On a single player, cold-opening & seeking a remote YouTube clip
+            # can still be in Opening/Buffering; vol == -1 means audio output
+            # has not initialized yet, not that it is muted.
+            alive = state in (
+                self.vlc.State.Opening,
+                self.vlc.State.Buffering,
+                self.vlc.State.Playing,
+            )
+            muted_while_playing = state == self.vlc.State.Playing and vol == 0
+            if not alive or muted_while_playing:
+                self.log.warning(
+                    "Gap check fallback (token=%d, state=%s, vol=%s)",
+                    token,
+                    state,
+                    vol,
+                )
                 self._transition_bgm_fallback()
 
     def _transition_bgm_fallback(self):

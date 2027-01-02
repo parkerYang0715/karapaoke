@@ -7,6 +7,11 @@ captions, buffer/retries) — karaoke.py reads everything from this file.
 import re
 
 # ── Background music ────────────────────────────────────────────────────
+# Optional local video/audio file played immediately at startup (<0.2s,
+# no network wait). Relative paths resolve from the project/.exe folder.
+# Leave empty or point to a file (e.g. "assets/startup.mp4").
+STARTUP_BGM_VIDEO = "assets/startup_take_me_hand.mp4"
+
 # Alternates turns: one random song from BGM_LIST_URL, then one random
 # "single". Singles come from BGM_SINGLES if non-empty, otherwise from
 # your favorites + history (falling back to the playlist if both empty).
@@ -22,24 +27,38 @@ BGM_RESUME_MIN_LEFT_S = 5  # resume: <this many s left -> next track
 # A random GAP_SECONDS section of one of these plays with a 下一首 caption.
 # Each entry: YouTube URL / local file, fixed "segments" [(start,end),...]
 # or "random_length" seconds picked at random.
-GAP_CLIPS = [{"source": "https://www.youtube.com/watch?v=Cvxu9yd_-YY",
+GAP_CLIPS = [{"source": "assets/gap_the_ocean.mp4",
               "random_length": 10}]
 GAP_SECONDS = 10
-SONG_TRANSITION_MS = 5000  # BGM fallback transition length
+SONG_TRANSITION_MS = 10000  # BGM fallback transition length (10s)
 GAP_HEALTH_CHECK_MS = 2000  # re-prepare dropped gap clip
 GAP_RANDOM_SKIP_START = 5  # random sections avoid first seconds
 GAP_RANDOM_SKIP_END = 15  # ...and last seconds of the video
 
 
+def _app_base_dir() -> str:
+    import os
+    import sys
+    if getattr(sys, "frozen", False):
+        return os.path.dirname(sys.executable)
+    return os.path.dirname(os.path.abspath(__file__))
+
+
 def _build_gap_sections():
     import os
+    base_dir = _app_base_dir()
     sections = []
     for clip in GAP_CLIPS:
         if isinstance(clip, str):
             clip = {"source": clip, "random_length": GAP_SECONDS}
+        else:
+            clip = dict(clip)
         src = clip.get("source", "")
-        if src and not src.startswith("http") and not os.path.isfile(src):
-            continue  # missing local files are left out
+        if src and not src.startswith("http"):
+            resolved = src if os.path.isabs(src) else os.path.join(base_dir, src)
+            if not os.path.isfile(resolved):
+                continue  # missing local files are left out
+            clip["source"] = resolved
         sections.append(clip)
     return sections
 
@@ -63,6 +82,7 @@ CAPTION_RELY = 0.92
 
 # ── Playback reliability ────────────────────────────────────────────────
 NETWORK_CACHING_MS = 2000  # VLC read-ahead buffer (songs + BGM)
+GAP_NETWORK_CACHING_MS = 400  # shorter read-ahead buffer for 10s gap clips
 BUFFER_SECONDS = NETWORK_CACHING_MS // 1000
 SONG_RETRIES = 2
 SONG_RETRY_DELAY_MS = 1500
@@ -88,6 +108,9 @@ FORMAT_SELECTOR_SPLIT = (
 # combined stream whose URL VLC can open. Each candidate URL is
 # validated before use; 403s fall through to the next attempt.
 YT_CLIENT_ATTEMPTS = [
+    (None, FORMAT_SELECTOR_SPLIT),
+    (None, FORMAT_SELECTOR),
+    (["web"], FORMAT_SELECTOR_SPLIT),
     (["web_safari"], FORMAT_SELECTOR),
     (["tv"], FORMAT_SELECTOR),
     (["mweb"], FORMAT_SELECTOR),
@@ -96,15 +119,12 @@ YT_CLIENT_ATTEMPTS = [
     (["ios"], FORMAT_SELECTOR),
     (["android"], FORMAT_SELECTOR),
     (["android_vr"], FORMAT_SELECTOR),
-    (["web"], FORMAT_SELECTOR_SPLIT),
     (["android_vr"], FORMAT_SELECTOR_SPLIT),
-    (None, FORMAT_SELECTOR_SPLIT),
-    (None, FORMAT_SELECTOR),
 ]
 VLC_USER_AGENT = "VLC/3.0.20 LibVLC/3.0.20"
-# Single VLC instance/player allows hardware decoding; add
-# "--avcodec-hw=none" here if a GPU driver has video decode issues.
-VLC_ARGS = ["--no-xlib", "--no-video-title-show",
+# --avcodec-hw=none avoids D3D11VA driver hangs when rapidly switching
+# embedded streams on Windows; 720p H.264 software decode is lightweight.
+VLC_ARGS = ["--no-xlib", "--no-video-title-show", "--avcodec-hw=none",
             f"--network-caching={NETWORK_CACHING_MS}"]
 VLC_OPTIONS = VLC_ARGS
 

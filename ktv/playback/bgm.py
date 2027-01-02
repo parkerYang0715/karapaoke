@@ -1,5 +1,6 @@
 """Background music (BGM) shuffle-bag, saved-position resume, and error recovery."""
 
+import os
 import random
 import threading
 import tkinter as tk
@@ -11,6 +12,53 @@ from ktv_settings import clean_title
 
 class BgmMixin:
     """Manages background music playlist, shuffle-bag, saved-spot resume, and retries."""
+
+    def _build_local_singles(self, seen: set[str] | None = None) -> list[dict]:
+        seen = set(seen or ())
+        singles = [{"title": "背景音樂", "url": u} for u in cfg.BGM_SINGLES]
+        singles += [e for e in self.favorites + self.history if e.get("url")]
+        out = []
+        n = 0
+        for e in singles:
+            if e["url"] not in seen:
+                seen.add(e["url"])
+                n += 1
+                out.append({**e, "label": f"S{n}"})
+        return out
+
+    def _resolve_local_media(self, path: str) -> str | None:
+        if not path:
+            return None
+        if os.path.isabs(path):
+            return path if os.path.isfile(path) else None
+        base_dir = os.path.dirname(self._data_path())
+        full = os.path.join(base_dir, path)
+        return full if os.path.isfile(full) else None
+
+    def _startup_bgm(self):
+        """Start BGM immediately from local startup video (or local singles) while playlist loads."""
+        local_pool = self._build_local_singles()
+        startup_path = self._resolve_local_media(getattr(cfg, "STARTUP_BGM_VIDEO", ""))
+        if startup_path:
+            startup_track = {
+                "label": "LOCAL",
+                "url": startup_path,
+                "title": os.path.splitext(os.path.basename(startup_path))[0],
+            }
+            self._bgm_list = local_pool or [startup_track]
+            self._bgm_bag = []
+            self._bgm_track = startup_track
+            if local_pool:
+                self._bgm_upcoming = self._pick_bgm()
+                self._prefetch(self._bgm_upcoming["url"])
+            if self._bgm_wanted:
+                self._bgm_resume()
+        elif local_pool:
+            self._bgm_list = local_pool
+            self._bgm_bag = []
+            if self._bgm_wanted:
+                self._bgm_resume()
+        self._load_bgm_list()
 
     def _load_bgm_list(self):
         """Fetch the playlist (L1, L2, ...) in background; retried."""
@@ -30,19 +78,11 @@ class BgmMixin:
         if not tracks:
             self._bgm_list_failed("the playlist is empty")
             return
-        # Integrate singles into the bag pool (labelled S1, S2...).
-        pool, seen = list(tracks), {t["url"] for t in tracks}
-        singles = [{"title": "背景音樂", "url": u} for u in cfg.BGM_SINGLES]
-        singles += [e for e in self.favorites + self.history if e.get("url")]
-        n = 0
-        for e in singles:
-            if e["url"] not in seen:
-                seen.add(e["url"])
-                n += 1
-                pool.append({**e, "label": f"S{n}"})
+        # Merge playlist tracks (L1..Ln) with local singles (S1..Sm).
+        pool = list(tracks) + self._build_local_singles({t["url"] for t in tracks})
         self._bgm_list = pool
         self._bgm_bag = []
-        if self._bgm_wanted:
+        if self._bgm_wanted and not self.bgm_active:
             self._bgm_resume()
 
     def _pick_bgm(self) -> dict:
