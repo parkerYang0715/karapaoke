@@ -1,0 +1,19 @@
+[project]
+name = "karapaoke"
+version = "0.1.0"
+description = "A desktop karaoke player that uses YouTube (yt-dlp) and VLC."
+readme = "README.md"
+license = { file = "LICENSE" }
+requires-python = ">=3.10"
+dependencies = [
+    "python-vlc>=3.0.20123",
+    "yt-dlp>=2025.1.15",
+]
+
+[dependency-groups]
+build = [
+    "pyinstaller>=6.10.0",
+]
+
+[tool.uv]
+package = false

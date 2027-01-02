@@ -1,0 +1,230 @@
+"""Stream URL cache, background prefetching, and deadlock-safe single-VLC loader."""
+
+import os
+import threading
+import time
+
+import ktv_settings as cfg
+from ktv.media import extract_stream
+
+
+class StreamMixin:
+    """Stream extraction caching, queue prefetching, and VLC media loading.
+
+    Cache rules (from main): one expiry check serves every path, an
+    expired entry never blocks a prefetch, concurrent callers share
+    one extraction, and forgetting a URL bumps its generation so an
+    extraction already in flight cannot repopulate the cache with
+    the invalidated link when it finishes.
+    """
+
+    def _fresh_stream(self, url: str):
+        """Cached (video_url, audio_url, title) if still fresh."""
+        with self._stream_lock:
+            hit = self._stream_cache.get(url)
+            if hit and time.time() - hit[0] < cfg.STREAM_CACHE_TTL_S:
+                return hit[1]
+        return None
+
+    def _stream_ready(self, url: str) -> bool:
+        if url and not url.startswith("http"):
+            return os.path.isfile(url)  # local file: nothing to resolve
+        return self._fresh_stream(url) is not None
+
+    def _get_stream(self, url: str):
+        """Return (video_url, audio_url, title), cached for STREAM_CACHE_TTL_S."""
+        if url and not url.startswith("http") and os.path.isfile(url):
+            title = os.path.splitext(os.path.basename(url))[0]
+            return url, None, title
+        for _ in range(3):  # re-loop only if invalidated while waiting
+            fresh = self._fresh_stream(url)
+            if fresh is not None:
+                return fresh
+            with self._stream_lock:
+                gen = self._stream_gen.get(url, 0)
+                entry = self._stream_inflight.get(url)
+                if entry is None:
+                    entry = {"gen": gen, "event": threading.Event(),
+                             "result": None, "error": None}
+                    self._stream_inflight[url] = entry
+                    self._stream_failed.pop(url, None)
+                    leader = True
+                else:
+                    leader = False
+            if not leader:
+                entry["event"].wait()
+                with self._stream_lock:
+                    invalidated = self._stream_gen.get(url, 0) != entry["gen"]
+                if invalidated:
+                    continue  # link was forgotten: fetch a fresh one
+                if entry["error"] is not None:
+                    raise entry["error"]
+                return entry["result"]
+            try:
+                result = extract_stream(url)
+            except Exception as exc:
+                with self._stream_lock:
+                    if self._stream_inflight.get(url) is entry:
+                        del self._stream_inflight[url]
+                    if self._stream_gen.get(url, 0) == gen:
+                        self._stream_failed[url] = time.time()
+                    entry["error"] = exc
+                    entry["event"].set()
+                raise
+            with self._stream_lock:
+                if self._stream_inflight.get(url) is entry:
+                    del self._stream_inflight[url]
+                if self._stream_gen.get(url, 0) == gen:
+                    self._stream_cache[url] = (time.time(), result)
+                    self._stream_failed.pop(url, None)
+                # else: forgotten mid-flight — result is dropped,
+                # waiters see the generation change and re-fetch.
+                entry["result"] = result
+                entry["event"].set()
+            if self._stream_gen.get(url, 0) != gen:
+                continue
+            return result
+        raise RuntimeError(f"stream link kept being invalidated: {url}")
+
+    def _forget_stream(self, url: str):
+        with self._stream_lock:
+            self._stream_cache.pop(url, None)
+            self._stream_failed.pop(url, None)
+            self._stream_gen[url] = self._stream_gen.get(url, 0) + 1
+            # Orphan any in-flight extraction: it may finish, but its
+            # generation no longer matches, so it cannot re-cache.
+            self._stream_inflight.pop(url, None)
+
+    def _prefetch(self, url: str):
+        if not url or not url.startswith("http"):
+            return
+        if self._stream_ready(url):
+            return  # expired entries fall through and re-fetch
+        with self._stream_lock:
+            if url in self._stream_inflight:
+                return  # already resolving
+
+        def work():
+            try:
+                self._get_stream(url)
+            except Exception:
+                pass  # recorded in _stream_failed by _get_stream
+
+        threading.Thread(target=work, daemon=True).start()
+
+    def _prefetch_queue_next(self):
+        """Pre-resolve the next queued song's stream URL (no dead air)."""
+        if self.queue:
+            self._prefetch(self.queue[0].get("url", ""))
+
+    _prefetch_next_song = _prefetch_queue_next
+
+    def _stop_player(self):
+        """Stop the single VLC player off the UI thread (Win32 HWND deadlock)."""
+        self._media_active = False
+        self._play_token += 1
+        token = self._play_token
+        self.log.info("Scheduling VLC stop (token=%d, mode=%s)", token, self.mode)
+
+        def do_stop():
+            if token != self._play_token:
+                return
+            self.player.stop()
+
+        self._post_vlc(do_stop)
+
+    def _load_media(
+        self,
+        video_url,
+        audio_url=None,
+        start=None,
+        end=None,
+        caching_ms: int | None = None,
+        on_result=None,
+    ) -> int:
+        """Queue stop/load/play on the VLC worker; returns the play token.
+
+        on_result(result) runs on the UI thread with VLC play()'s
+        return (0 = started, -1 = refused), only if this load is
+        still the current one — callers fail over on -1.
+        """
+        self._play_token += 1
+        token = self._play_token
+        self._media_active = False  # armed once VLC starts the new media
+
+        self.root.update_idletasks()
+        hwnd = self.video_surface.winfo_id()
+        vol = self.volume_var.get()
+        cache_ms = cfg.NETWORK_CACHING_MS if caching_ms is None else caching_ms
+        self.video_surface.tkraise()
+        self.caption_label.lift()
+        self.log.info(
+            "Scheduling VLC load (token=%d, mode=%s, start=%s, end=%s, split=%s, cache=%dms)",
+            token,
+            self.mode,
+            start,
+            end,
+            bool(audio_url),
+            cache_ms,
+        )
+
+        def do_load():
+            if token != self._play_token:
+                return
+            # Stop active playback on worker thread (skip redundant stop if already ended/stopped)
+            state = self.player.get_state()
+            if state not in (
+                self.vlc.State.NothingSpecial,
+                self.vlc.State.Stopped,
+                self.vlc.State.Ended,
+            ):
+                self.player.stop()
+            if token != self._play_token:
+                return
+            media = self.vlc_instance.media_new(video_url)
+            if video_url.startswith("http"):
+                media.add_option(f":network-caching={cache_ms}")
+                media.add_option(f":http-user-agent={cfg.VLC_USER_AGENT}")
+            else:
+                media.add_option(":file-caching=150")
+            if audio_url:
+                media.add_option(f":input-slave={audio_url}")
+            if start:
+                media.add_option(f":start-time={start:.1f}")
+            if end:
+                media.add_option(f":stop-time={end:.1f}")
+            self.player.set_hwnd(hwnd)
+            self.player.set_media(media)
+            result = self.player.play()  # 0 = started, -1 = VLC refused
+            self.player.audio_set_mute(False)
+            self.player.audio_set_volume(vol)
+            self._ui(self._on_media_started, token, result, on_result)
+
+        self._post_vlc(do_load)
+        return token
+
+    def _on_media_started(self, token: int, result=0, on_result=None):
+        if token != self._play_token:
+            return
+        if result == -1:
+            self._media_active = False
+            if on_result is not None:
+                on_result(result)
+            return
+        self._media_active = True
+        self._assert_audio()
+        self.root.after(
+            600, lambda: self._assert_audio() if token == self._play_token else None
+        )
+        self.root.after(
+            300,
+            lambda: self.player.set_hwnd(self.video_surface.winfo_id())
+            if token == self._play_token
+            else None,
+        )
+        if on_result is not None:
+            on_result(result)
+
+    def _assert_audio(self):
+        self.player.audio_set_mute(False)
+        self.player.audio_set_volume(self.volume_var.get())

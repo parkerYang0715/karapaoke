@@ -4,16 +4,14 @@ A desktop karaoke system that uses YouTube as the video source. Search for karao
 
 ## Prerequisites
 
-On Windows, install both from PowerShell with winget, then **close and
-reopen PowerShell** so the new commands are on your PATH:
+On Windows, install **uv** (which automatically manages Python 3.12 and dependencies) and **VLC Media Player (64-bit)** from PowerShell with winget, then **close and reopen PowerShell** so the new commands are on your PATH:
 
 ```powershell
-winget install -e --id Python.Python.3.12 --accept-source-agreements --accept-package-agreements
+winget install -e --id astral-sh.uv --accept-source-agreements --accept-package-agreements
 winget install -e --id VideoLAN.VLC --accept-source-agreements --accept-package-agreements
 ```
 
-1. **Python 3.10+** (64-bit recommended) — manual download fallback:
-   https://www.python.org/downloads/
+1. **uv** — manual install fallback: https://docs.astral.sh/uv/getting-started/installation/
 2. **VLC Media Player (64-bit)** — manual download fallback:
    https://www.videolan.org/vlc/
    - Make sure VLC architecture matches your Python (both 64-bit or both
@@ -50,16 +48,16 @@ cd karapaoke\karapaoke-main
 
 ## Setup
 
-From inside the project folder (the one containing `karaoke.py`):
+From inside the project folder (the one containing `pyproject.toml`):
 
 ```powershell
-pip install -r requirements.txt
+uv sync
 ```
 
 ## Usage
 
 ```powershell
-py karaoke.py
+uv run karaoke.py
 ```
 
 1. Type a song name in the search box and press **Enter** (or click **Search**).
@@ -71,15 +69,15 @@ py karaoke.py
 ## Background music, gap clips & captions
 
 - When no queued song is playing, **background music** plays automatically. It alternates turns: one random song from the [background playlist](https://youtube.com/playlist?list=PLcZqaKFEWUQJDO3-7YzmzO5NdnAjkSIsH), then one random "single" drawn from your favorites + history (falling back to the playlist when that pool is empty), and so on.
-- Ordering a song only **pauses** the background music. When the queue empties, it **resumes from the exact same spot** (separate VLC player, paused — never stopped).
-- **Between queued songs**, a random 10-second clip from [this video](https://www.youtube.com/watch?v=Cvxu9yd_-YY) plays with a `下一首: <next song>` caption. The clip is preloaded silently ahead of time on its own player/audio output; if its sound fails, the background music fills in.
+- Ordering a song saves the background music's playback position. When the queue empties, it **resumes from the exact same spot** on the single VLC player.
+- **Between queued songs**, a random 10-second clip from local `assets/gap_the_ocean.mp4` plays with a `下一首: <next song>` caption (upper-left, transition only). The next song is prefetched while the current song/gap plays; if the gap clip is missing or fails, background music fills in instead. Startup likewise uses local `assets/startup_take_me_hand.mp4` when present, else the BGM playlist — both assets are optional.
 - Captions: `請點歌` before the first song is ordered, then `沒歌啦` whenever the queue is empty.
 
 ## Reliability
 
-- Prefers **H.264 (avc1)** streams for VLC compatibility, with a **2-second** network buffer.
-- A **fresh stream link** is extracted on every play (no cached URLs).
-- A failing song is retried up to **two times** before being skipped.
+- Prefers **combined H.264 (avc1)** audio+video streams (split streams last), with a **2-second** network buffer.
+- Stream links are cached 30 minutes, prefetched for the next song, and forgotten/re-fetched after a failure.
+- A song stuck loading/Opening times out and is retried up to **two times** before being skipped.
 
 ## Song names & data
 
@@ -109,21 +107,73 @@ Space, N and F are ignored while typing in the search box.
 
 ```
 karapaoke/
-├── karaoke.py          # Tkinter app: window, queue, 3 VLC players
-│                       #   (song / background music / gap clip), captions,
-│                       #   shortcuts, history & favorites
-├── ktv_settings.py     # Shared settings — edit here to change BGM lists,
-│                       #   gap clips, captions, buffer/retries/timings
-├── ktv_media.py        # Shared YouTube + VLC helpers: find/load VLC,
-│                       #   search, H.264 stream extraction, playlist tracks
-├── karaoke_data.json   # Auto-created — history & favorites
-├── requirements.txt    # yt-dlp, python-vlc
-└── README.md           # This file
+├── karaoke.py                  # Entry point — launches KaraokeApp from ktv/
+├── ktv_settings.py             # Shared settings — edit here to change BGM lists,
+│                               #   gap clips, captions, buffer/retries/timings
+├── ktv/                        # Application package (modularized by component)
+│   ├── app.py                  # KaraokeApp composition, state, single VLC instance/player, main()
+│   ├── media/
+│   │   ├── vlc_loader.py       # Bundled/system VLC DLL discovery & architecture match
+│   │   └── youtube.py          # yt-dlp search, 12-client H.264 stream & Range probe
+│   ├── storage/
+│   │   └── persistence.py      # karaoke_data.json load/save, history & favorites
+│   ├── ui/
+│   │   ├── layout.py           # Split-pane layout, tabs, queue, single video surface
+│   │   ├── controls.py         # Shortcuts, fullscreen, pause/skip/volume, captions
+│   │   └── actions.py          # Search, queue management (+ next-song prefetch), favorites
+│   └── playback/
+│       ├── stream.py           # Stream URL cache (30m TTL), queue prefetch, VLC loader
+│       ├── bgm.py              # BGM shuffle-bag, saved-position resume, retries
+│       ├── gap.py              # Gap URL prefetch, 10s intermission, BGM fallback
+│       └── song.py             # Queued song playback, 2s audio/stall watchdog
+├── assets/                     # Optional local startup/gap videos
+├── build_exe.ps1               # Windows PyInstaller packaging script (uses uv)
+├── build_exe.bat               # Double-click launcher for build_exe.ps1
+├── docs/
+│   └── architecture.html       # Interactive architecture & data-flow diagram
+├── karaoke_data.json           # Auto-created — history & favorites
+├── pyproject.toml              # Project metadata & dependencies (uv)
+├── uv.lock                     # Locked dependency versions (uv)
+├── .python-version             # Pinned Python version (3.12)
+└── README.md                   # This file
 ```
 
-`karaoke.py` imports `ktv_settings.py` and `ktv_media.py`; keep all three
-`.py` files in the same folder. To change the background playlist, gap-clip
-video, captions or timings, edit **`ktv_settings.py`** only.
+`karaoke.py` launches the `ktv/` package and reads user configuration from `ktv_settings.py`. To change the background playlist, gap-clip video, captions, or timings, edit **`ktv_settings.py`** only.
+
+## Packaging (Windows `.exe`)
+
+You can package the app into a standalone Windows executable using the included PyInstaller scripts (`build_exe.ps1` / `build_exe.bat`). The script uses `uv sync --group build` and `uv run --group build pyinstaller` to manage the environment automatically.
+
+### Option 1 — Single-file `.exe` (default)
+
+Double-click **`build_exe.bat`**, or run in PowerShell from the project folder:
+
+```powershell
+powershell -ExecutionPolicy Bypass -File .\build_exe.ps1
+```
+
+- Output: `dist\KaraokePlayer.exe`
+- Target PCs still need the matching-architecture (64-bit) VLC Media Player installed.
+
+### Option 2 — Portable folder with VLC bundled (no VLC install needed on target PC)
+
+```powershell
+powershell -ExecutionPolicy Bypass -File .\build_exe.ps1 -BundleVlc -OneDir
+```
+
+- Output: `dist\KaraokePlayer\KaraokePlayer.exe` (with `libvlc.dll`, `libvlccore.dll`, and `plugins/` bundled under `vlc\`).
+- Copy the entire `dist\KaraokePlayer\` folder to any 64-bit Windows PC and run `KaraokePlayer.exe`.
+
+### Build Script Flags
+
+| Flag | Description |
+|---|---|
+| `-OneDir` | Output a folder (`dist\KaraokePlayer\`) instead of a single `.exe` (faster startup, recommended with `-BundleVlc`). |
+| `-BundleVlc` | Bundle local VLC DLLs and `plugins/` into the build so target PCs do not need VLC pre-installed. |
+| `-Clean` | Remove previous `build/`, `dist/`, and `.spec` artifacts before building. |
+| `-Console` | Keep a console window open alongside the app for debugging output. |
+
+When running the packaged `.exe`, `karaoke_data.json` is automatically saved in the same folder as `KaraokePlayer.exe`.
 
 ## Troubleshooting
 

@@ -1,0 +1,197 @@
+"""YouTube search, H.264 stream extraction, Range probing, and playlist helpers.
+
+Every function here performs network I/O via yt-dlp / urllib and must be called
+off the Tkinter UI thread.
+"""
+
+import logging
+import time
+import urllib.request
+
+import yt_dlp
+
+import ktv_settings as cfg
+from ktv_settings import clean_title
+
+_log = logging.getLogger("karapaoke")
+_last_good_attempt: tuple | None = None
+
+
+class _SilentLogger:
+    """Swallow yt-dlp console noise (DRM / format-unavailable during
+    client attempts is an expected, handled failure)."""
+
+    def debug(self, msg):
+        pass
+
+    def info(self, msg):
+        pass
+
+    def warning(self, msg):
+        pass
+
+    def error(self, msg):
+        pass
+
+
+_QUIET = {
+    "quiet": True,
+    "no_warnings": True,
+    "skip_download": True,
+    "logger": _SilentLogger(),
+    "ignoreerrors": False,
+}
+
+
+def search_youtube(query: str, count: int = 10) -> list[dict]:
+    """Search YouTube for karaoke versions of a song: [{title, url, duration, channel}]."""
+    with yt_dlp.YoutubeDL({**_QUIET, "extract_flat": True}) as ydl:
+        info = ydl.extract_info(f"ytsearch{count}:{query} karaoke", download=False)
+    results = []
+    for e in (info.get("entries") or []) if info else []:
+        if e:
+            results.append({
+                "title": clean_title(e.get("title", "Unknown")),
+                "url": e.get("url")
+                or e.get("webpage_url")
+                or f"https://www.youtube.com/watch?v={e.get('id')}",
+                "duration": e.get("duration"),
+                "channel": e.get("channel") or e.get("uploader") or "",
+            })
+    return results
+
+
+def _url_opens(url: str, timeout: float = 10) -> bool:
+    """True if VLC could open this stream URL (Range probe, VLC UA).
+
+    Some YouTube clients (e.g. VISIONOS itag 136) hand out URLs that
+    return HTTP 403 to VLC — reject those and try the next client.
+    A 200/206 alone is not enough: consent/error pages are HTML.
+    """
+    if not url or timeout <= 0:
+        return False
+    # Probe exactly as VLC fetches: open-ended Range. A bounded
+    # bytes=0-1023 probe passes android_vr itag-18 URLs that then
+    # 403 on VLC's unbounded GET (verified 2026-12-31).
+    req = urllib.request.Request(
+        url,
+        headers={
+            "Range": "bytes=0-",
+            "User-Agent": cfg.VLC_USER_AGENT,
+        },
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            if resp.status not in (200, 206):
+                return False
+            ctype = (resp.headers.get("Content-Type") or "").lower()
+            if "text/html" in ctype or "application/xhtml" in ctype:
+                return False
+            head = resp.read(65536)
+            if not head:
+                return False
+            sniff = head[:512].lstrip().lower()
+            return not (sniff.startswith(b"<!doctype")
+                        or sniff.startswith(b"<html"))
+    except Exception:
+        return False
+
+
+def extract_stream(url: str) -> tuple[str, str | None, str]:
+    """Return (video_url, audio_url, title) to play a YouTube video; audio_url is None for a combined stream.
+
+    Tries the most recently successful (player_client, format) first
+    within its combined/split class, then falls through
+    cfg.YT_CLIENT_ATTEMPTS — combined audio+video attempts all run
+    before split input-slave ones — validating each candidate URL
+    with a Range probe before returning it. Total time is capped at
+    EXTRACT_DEADLINE_S so slow clients cannot hang a load/prefetch.
+    """
+    global _last_good_attempt
+    attempts = list(cfg.YT_CLIENT_ATTEMPTS)
+    if _last_good_attempt is not None and _last_good_attempt in attempts:
+        # Promote last-good only inside its class: a split success must
+        # never jump ahead of untried combined attempts.
+        split = cfg.FORMAT_SELECTOR_SPLIT
+        combined = [a for a in attempts if a[1] != split]
+        split_attempts = [a for a in attempts if a[1] == split]
+        for group in (combined, split_attempts):
+            if _last_good_attempt in group:
+                group.remove(_last_good_attempt)
+                group.insert(0, _last_good_attempt)
+        attempts = combined + split_attempts
+
+    t0 = time.monotonic()
+    deadline = t0 + cfg.EXTRACT_DEADLINE_S
+    last_exc = None
+    for idx, (clients, fmt) in enumerate(attempts, 1):
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            last_exc = TimeoutError(
+                f"extraction exceeded {cfg.EXTRACT_DEADLINE_S}s")
+            break
+        opts = {
+            **_QUIET,
+            # Prefer H.264 video: AV1 can fail to decode on some graphics chips
+            "format": fmt,
+            "http_headers": {"User-Agent": cfg.VLC_USER_AGENT},
+            "socket_timeout": max(1, min(10, remaining)),
+        }
+        if clients:
+            opts["extractor_args"] = {"youtube": {"player_client": clients}}
+        try:
+            with yt_dlp.YoutubeDL(opts) as ydl:
+                info = ydl.extract_info(url, download=False)
+        except Exception as exc:  # client blocked / format missing
+            last_exc = exc
+            continue
+
+        formats = info.get("requested_formats")
+        audio_url = None
+        if formats and len(formats) >= 2:
+            video_url = formats[0].get("url")
+            audio_url = formats[1].get("url")
+        elif formats and len(formats) == 1:
+            video_url = formats[0].get("url")
+        else:
+            video_url = info.get("url")
+
+        probe_timeout = max(0.0, min(10.0, deadline - time.monotonic()))
+        if video_url and _url_opens(video_url, probe_timeout) and (
+                not audio_url or _url_opens(audio_url, probe_timeout)):
+            _last_good_attempt = (clients, fmt)
+            elapsed_ms = int((time.monotonic() - t0) * 1000)
+            _log.info(
+                "extract_stream OK in %dms (attempt #%d, client=%s, split=%s)",
+                elapsed_ms,
+                idx,
+                clients,
+                bool(audio_url),
+            )
+            return video_url, audio_url, info.get("title") or "Background music"
+        last_exc = RuntimeError(f"Stream URL rejected (403?) via {clients}")
+    raise RuntimeError(f"Could not extract a playable stream URL: {last_exc}")
+
+
+def video_duration(url: str) -> float:
+    """Length of a YouTube video in seconds (0 if unknown)."""
+    with yt_dlp.YoutubeDL({**_QUIET, "extract_flat": True}) as ydl:
+        info = ydl.extract_info(url, download=False)
+    return float(info.get("duration") or 0)
+
+
+def playlist_tracks(url: str, limit: int | None = None) -> list[dict]:
+    """Songs of a YouTube playlist, labelled L1, L2, ...: [{label, url, title}] (private/deleted ones skipped)."""
+    with yt_dlp.YoutubeDL({**_QUIET, "extract_flat": "in_playlist"}) as ydl:
+        info = ydl.extract_info(url, download=False)
+    tracks = []
+    for n, e in enumerate(list(info.get("entries") or [])[:limit], 1):
+        title = (e or {}).get("title") or ""
+        if not e or not e.get("id") or title in ("[Private video]", "[Deleted video]"):
+            continue
+        tracks.append({
+            "label": f"L{n}",
+            "url": f"https://www.youtube.com/watch?v={e['id']}",
+            "title": title,
+        })
+    return tracks
