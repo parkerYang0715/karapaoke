@@ -82,6 +82,10 @@ CAPTION_NEXT_PREFIX = NEXT_SONG_PREFIX
 CAPTION_FONT_SIZE = 20
 CAPTION_RELY = 0.2  # upper-left caption (relx=0.2, rely=0.2, NW)
 
+# ── Mobile remote / LAN web server ─────────────────────────────────────
+REMOTE_ENABLED = True
+REMOTE_PORT = 8080  # auto-tries 8080..8090 if busy
+
 # ── Playback reliability ────────────────────────────────────────────────
 NETWORK_CACHING_MS = 2000  # VLC read-ahead buffer (songs + BGM)
 GAP_NETWORK_CACHING_MS = 400  # shorter read-ahead buffer for 10s gap clips

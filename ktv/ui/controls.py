@@ -124,12 +124,15 @@ class ControlsMixin:
             # running through the next song's load (no dead air).
             self._play_next()
         elif self.mode == "song":
+            skipped = self.current_song
             vlc_started = self._song_vlc_started
             self._end_song_attempt()
             if vlc_started:
                 self._stop_player()
             # else BGM is filling the extraction; keep it for the gap.
             self.current_song = None
+            if skipped and skipped.get("url"):
+                self._release_cached_song(skipped["url"])
             self._begin_song_transition()
 
     def _on_volume_change(self, val):

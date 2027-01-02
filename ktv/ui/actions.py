@@ -4,7 +4,7 @@ import threading
 import tkinter as tk
 
 import ktv_settings as cfg
-from ktv.media import search_youtube
+from ktv.media import fetch_url_info, is_youtube_url, search_youtube
 from ktv_settings import clean_title
 
 
@@ -19,6 +19,20 @@ class ActionsMixin:
             return
 
         self.search_btn.config(state=tk.DISABLED)
+
+        if is_youtube_url(query):
+            self.status_var.set("Loading YouTube URL...")
+
+            def do_url():
+                try:
+                    song = fetch_url_info(query)
+                    self.root.after(0, lambda: self._on_url_loaded(song))
+                except Exception as exc:
+                    self.root.after(0, lambda: self._search_error(str(exc)))
+
+            threading.Thread(target=do_url, daemon=True).start()
+            return
+
         self.status_var.set(f"Searching for '{query} karaoke'...")
 
         def do_search():
@@ -28,6 +42,11 @@ class ActionsMixin:
             except Exception as exc:
                 self.root.after(0, lambda: self._search_error(str(exc)))
         threading.Thread(target=do_search, daemon=True).start()
+
+    def _on_url_loaded(self, song: dict):
+        self._show_search_results([song])
+        self.search_var.set("")
+        self._enqueue(song)
 
     def _show_search_results(self, results: list[dict]):
         self.search_results = results
@@ -89,6 +108,21 @@ class ActionsMixin:
         else:
             self._prefetch_queue_next()
             self._refresh_gap_caption()
+
+    def _enqueue_front(self, song: dict):
+        """Insert a song at the very front of the queue (插播)."""
+        song = dict(song)
+        song["title"] = clean_title(song.get("title", "Unknown"))
+        self._song_ordered = True
+        self.queue.insert(0, song)
+        self._refresh_queue_view()
+        self._status(f"⚡ Inserted next: {song['title']}")
+        if self.mode == "bg":
+            self._play_next()
+        else:
+            self._prefetch_queue_next()
+            if self.mode == "gap" and self.queue:
+                self._set_bgm_overlay(f"{cfg.NEXT_SONG_PREFIX}{self.queue[0]['title']}")
 
     def _remove_from_queue(self):
         sel = self.queue_tree.selection()

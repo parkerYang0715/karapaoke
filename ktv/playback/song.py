@@ -116,7 +116,7 @@ class SongMixin:
 
         def work():
             try:
-                video_url, audio_url, _title = self._get_stream(song["url"])
+                video_url, audio_url, _title = self._get_song_source(song["url"])
                 self._ui(self._start_vlc_playback, video_url, song,
                          audio_url, start, attempt)
             except Exception as exc:
@@ -351,6 +351,9 @@ class SongMixin:
     def _on_song_end(self, song: dict, attempt: int):
         if song is not None and self.current_song is song \
                 and attempt == self._song_attempt:
+            finished = self.current_song
             self._end_song_attempt()
             self.current_song = None
+            if finished and finished.get("url"):
+                self._release_cached_song(finished["url"])
             self._begin_song_transition()
