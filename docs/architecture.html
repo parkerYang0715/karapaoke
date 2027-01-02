@@ -1,0 +1,1723 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>Karapaoke 技術架構與資料流互動分析</title>
+<style>
+  :root {
+    --bg: #0b1020;
+    --bg-elev: #121933;
+    --bg-card: #172042;
+    --bg-hover: #1e2a55;
+    --border: rgba(148, 163, 184, 0.18);
+    --border-bright: rgba(56, 189, 248, 0.45);
+    --text: #e2e8f0;
+    --text-muted: #94a3b8;
+    --cyan: #38bdf8;
+    --emerald: #34d399;
+    --amber: #fbbf24;
+    --violet: #a78bfa;
+    --rose: #fb7185;
+    --blue: #60a5fa;
+    --shadow: 0 12px 32px rgba(0, 0, 0, 0.42);
+    --radius: 14px;
+    --mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", monospace;
+    --sans: "Segoe UI", "Microsoft JhengHei", system-ui, -apple-system, sans-serif;
+  }
+
+  * { box-sizing: border-box; }
+  html, body {
+    margin: 0;
+    padding: 0;
+    background: radial-gradient(circle at 15% 10%, #16224a 0%, var(--bg) 52%, #070b16 100%);
+    color: var(--text);
+    font-family: var(--sans);
+    min-height: 100vh;
+    line-height: 1.55;
+  }
+
+  /* Header */
+  header {
+    position: sticky;
+    top: 0;
+    z-index: 50;
+    backdrop-filter: blur(14px);
+    background: rgba(11, 16, 32, 0.84);
+    border-bottom: 1px solid var(--border);
+  }
+  .header-inner {
+    max-width: 1420px;
+    margin: 0 auto;
+    padding: 14px 24px;
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 14px;
+  }
+  .brand {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+  }
+  .brand-logo {
+    width: 40px;
+    height: 40px;
+    border-radius: 11px;
+    background: linear-gradient(135deg, var(--cyan), var(--violet));
+    display: grid;
+    place-items: center;
+    font-size: 20px;
+    box-shadow: 0 0 22px rgba(56, 189, 248, 0.35);
+  }
+  .brand h1 {
+    margin: 0;
+    font-size: 18px;
+    font-weight: 700;
+    letter-spacing: 0.3px;
+  }
+  .brand p {
+    margin: 0;
+    font-size: 12px;
+    color: var(--text-muted);
+  }
+
+  .kpi-strip {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+  }
+  .kpi-pill {
+    background: rgba(255, 255, 255, 0.04);
+    border: 1px solid var(--border);
+    border-radius: 999px;
+    padding: 5px 12px;
+    font-size: 12px;
+    color: var(--text-muted);
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+  }
+  .kpi-pill b { color: var(--text); font-weight: 600; }
+
+  /* Tabs */
+  nav.tabs {
+    max-width: 1420px;
+    margin: 0 auto;
+    padding: 0 24px;
+    display: flex;
+    gap: 6px;
+    overflow-x: auto;
+  }
+  .tab-btn {
+    background: transparent;
+    border: none;
+    color: var(--text-muted);
+    padding: 11px 16px;
+    font-size: 13.5px;
+    font-weight: 600;
+    cursor: pointer;
+    border-bottom: 2px solid transparent;
+    transition: all 0.2s ease;
+    white-space: nowrap;
+    font-family: inherit;
+  }
+  .tab-btn:hover { color: var(--text); background: rgba(255,255,255,0.03); }
+  .tab-btn.active {
+    color: var(--cyan);
+    border-bottom-color: var(--cyan);
+  }
+
+  /* Main Container */
+  main {
+    max-width: 1420px;
+    margin: 0 auto;
+    padding: 22px 24px 48px;
+  }
+  .panel { display: none; animation: fadeIn 0.25s ease; }
+  .panel.active { display: block; }
+  @keyframes fadeIn {
+    from { opacity: 0; transform: translateY(6px); }
+    to { opacity: 1; transform: translateY(0); }
+  }
+
+  /* Cards & Grids */
+  .grid-arch {
+    display: grid;
+    grid-template-columns: minmax(0, 1.65fr) minmax(320px, 1fr);
+    gap: 20px;
+    align-items: start;
+  }
+  @media (max-width: 1050px) {
+    .grid-arch { grid-template-columns: 1fr; }
+  }
+
+  .card {
+    background: var(--bg-elev);
+    border: 1px solid var(--border);
+    border-radius: var(--radius);
+    padding: 18px 20px;
+    box-shadow: var(--shadow);
+  }
+  .card-header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    margin-bottom: 14px;
+  }
+  .card-title {
+    margin: 0;
+    font-size: 15.5px;
+    font-weight: 700;
+    display: flex;
+    align-items: center;
+    gap: 8px;
+  }
+  .badge {
+    display: inline-block;
+    padding: 2px 8px;
+    border-radius: 6px;
+    font-size: 11px;
+    font-weight: 600;
+    font-family: var(--mono);
+  }
+  .b-cyan { background: rgba(56, 189, 248, 0.16); color: var(--cyan); border: 1px solid rgba(56, 189, 248, 0.35); }
+  .b-emerald { background: rgba(52, 211, 153, 0.16); color: var(--emerald); border: 1px solid rgba(52, 211, 153, 0.35); }
+  .b-amber { background: rgba(251, 191, 36, 0.16); color: var(--amber); border: 1px solid rgba(251, 191, 36, 0.35); }
+  .b-violet { background: rgba(167, 139, 250, 0.16); color: var(--violet); border: 1px solid rgba(167, 139, 250, 0.35); }
+  .b-rose { background: rgba(251, 113, 133, 0.16); color: var(--rose); border: 1px solid rgba(251, 113, 133, 0.35); }
+
+  /* Architecture Diagram SVG */
+  .svg-wrap {
+    width: 100%;
+    overflow-x: auto;
+    border-radius: 10px;
+    background: rgba(7, 11, 22, 0.65);
+    border: 1px solid var(--border);
+    padding: 8px;
+  }
+  svg.diagram {
+    width: 100%;
+    height: auto;
+    display: block;
+    user-select: none;
+  }
+  .node-group { cursor: pointer; transition: opacity 0.2s ease; }
+  .node-group rect.box {
+    transition: all 0.2s ease;
+  }
+  .node-group:hover rect.box {
+    filter: brightness(1.18);
+    stroke-width: 2.2;
+  }
+  .node-group.selected rect.box {
+    stroke: #ffffff !important;
+    stroke-width: 2.6 !important;
+    filter: drop-shadow(0 0 10px rgba(56, 189, 248, 0.55));
+  }
+  .node-group.dimmed { opacity: 0.28; }
+  .edge-line {
+    transition: opacity 0.2s ease, stroke-width 0.2s ease;
+  }
+  .edge-line.dimmed { opacity: 0.12; }
+  .edge-line.highlighted {
+    stroke-width: 2.8 !important;
+    opacity: 1 !important;
+    stroke-dasharray: 6 4;
+    animation: dashMove 0.9s linear infinite;
+  }
+  @keyframes dashMove {
+    to { stroke-dashoffset: -20; }
+  }
+
+  /* Inspector Panel */
+  .inspector-sticky {
+    position: sticky;
+    top: 112px;
+  }
+  .inspector-title {
+    font-size: 17px;
+    font-weight: 700;
+    margin: 0 0 4px;
+  }
+  .inspector-file {
+    font-family: var(--mono);
+    font-size: 12px;
+    color: var(--cyan);
+    margin-bottom: 12px;
+  }
+  .inspector-desc {
+    font-size: 13.5px;
+    color: var(--text);
+    margin-bottom: 14px;
+  }
+  .inspector-section {
+    margin-top: 14px;
+    padding-top: 12px;
+    border-top: 1px solid var(--border);
+  }
+  .inspector-section h4 {
+    margin: 0 0 8px;
+    font-size: 12px;
+    text-transform: uppercase;
+    letter-spacing: 0.8px;
+    color: var(--text-muted);
+  }
+  .chip-list {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+  }
+  .chip {
+    font-family: var(--mono);
+    font-size: 11.5px;
+    padding: 3px 8px;
+    border-radius: 6px;
+    background: rgba(255,255,255,0.06);
+    border: 1px solid var(--border);
+    color: #cbd5e1;
+  }
+  .bullet-list {
+    margin: 0;
+    padding-left: 18px;
+    font-size: 13px;
+    color: #cbd5e1;
+  }
+  .bullet-list li { margin-bottom: 5px; }
+
+  /* Filter Toolbar */
+  .toolbar {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+    margin-bottom: 12px;
+  }
+  .btn {
+    background: var(--bg-card);
+    color: var(--text);
+    border: 1px solid var(--border);
+    border-radius: 8px;
+    padding: 7px 13px;
+    font-size: 12.5px;
+    font-weight: 600;
+    cursor: pointer;
+    font-family: inherit;
+    transition: all 0.18s ease;
+  }
+  .btn:hover { background: var(--bg-hover); border-color: var(--border-bright); }
+  .btn.primary {
+    background: linear-gradient(135deg, rgba(56,189,248,0.22), rgba(167,139,250,0.22));
+    border-color: var(--cyan);
+    color: #fff;
+  }
+  .btn.active-filter {
+    background: rgba(56, 189, 248, 0.2);
+    border-color: var(--cyan);
+    color: var(--cyan);
+  }
+  .btn:disabled { opacity: 0.45; cursor: not-allowed; }
+
+  /* State Machine Simulator */
+  .sim-layout {
+    display: grid;
+    grid-template-columns: minmax(0, 1.45fr) minmax(320px, 1fr);
+    gap: 20px;
+  }
+  @media (max-width: 1050px) {
+    .sim-layout { grid-template-columns: 1fr; }
+  }
+  .mock-screen {
+    background: #030712;
+    border: 2px solid #334155;
+    border-radius: 12px;
+    height: 170px;
+    position: relative;
+    overflow: hidden;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    margin-bottom: 14px;
+  }
+  .mock-screen-bg {
+    position: absolute;
+    inset: 0;
+    opacity: 0.28;
+    transition: background 0.35s ease;
+  }
+  .mock-surface-tag {
+    position: absolute;
+    top: 10px;
+    left: 12px;
+    font-family: var(--mono);
+    font-size: 11px;
+    padding: 3px 8px;
+    border-radius: 6px;
+    background: rgba(0,0,0,0.65);
+    border: 1px solid rgba(255,255,255,0.16);
+  }
+  .mock-now-playing {
+    position: relative;
+    z-index: 2;
+    font-size: 15px;
+    font-weight: 700;
+    text-align: center;
+    padding: 0 16px;
+  }
+  .mock-caption {
+    position: absolute;
+    bottom: 14px;
+    left: 50%;
+    transform: translateX(-50%);
+    z-index: 2;
+    background: rgba(0, 0, 0, 0.85);
+    color: #fde047;
+    font-weight: 700;
+    font-size: 16px;
+    padding: 3px 14px;
+    border-radius: 6px;
+    white-space: nowrap;
+  }
+  .mock-caption:empty { display: none; }
+
+  .vlc-meters {
+    display: grid;
+    grid-template-columns: repeat(3, 1fr);
+    gap: 10px;
+    margin-bottom: 14px;
+  }
+  .vlc-meter {
+    background: var(--bg-card);
+    border: 1px solid var(--border);
+    border-radius: 10px;
+    padding: 10px;
+    transition: all 0.25s ease;
+  }
+  .vlc-meter.audible {
+    border-color: var(--emerald);
+    box-shadow: 0 0 16px rgba(52, 211, 153, 0.2);
+  }
+  .vlc-meter h5 {
+    margin: 0 0 4px;
+    font-size: 12px;
+    font-family: var(--mono);
+  }
+  .vlc-state-txt {
+    font-size: 12px;
+    color: var(--text-muted);
+  }
+  .sim-log {
+    background: rgba(7, 11, 22, 0.75);
+    border: 1px solid var(--border);
+    border-radius: 10px;
+    padding: 10px 12px;
+    height: 145px;
+    overflow-y: auto;
+    font-family: var(--mono);
+    font-size: 11.5px;
+    color: #cbd5e1;
+  }
+  .sim-log div { margin-bottom: 4px; }
+  .sim-log .ts { color: var(--text-muted); margin-right: 6px; }
+
+  /* Data Flow Stepper */
+  .flow-selector {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+    margin-bottom: 16px;
+  }
+  .flow-track {
+    display: flex;
+    align-items: stretch;
+    gap: 10px;
+    overflow-x: auto;
+    padding: 12px 4px 16px;
+  }
+  .flow-step {
+    min-width: 195px;
+    flex: 1;
+    background: var(--bg-card);
+    border: 1px solid var(--border);
+    border-radius: 12px;
+    padding: 14px;
+    position: relative;
+    cursor: pointer;
+    transition: all 0.25s ease;
+  }
+  .flow-step:hover { border-color: var(--border-bright); }
+  .flow-step.active {
+    border-color: var(--cyan);
+    background: rgba(56, 189, 248, 0.12);
+    transform: translateY(-3px);
+    box-shadow: 0 8px 24px rgba(56, 189, 248, 0.18);
+  }
+  .flow-step.done {
+    border-color: rgba(52, 211, 153, 0.45);
+  }
+  .flow-num {
+    width: 24px;
+    height: 24px;
+    border-radius: 50%;
+    background: rgba(255,255,255,0.08);
+    display: inline-grid;
+    place-items: center;
+    font-size: 12px;
+    font-weight: 700;
+    margin-bottom: 8px;
+  }
+  .flow-step.active .flow-num { background: var(--cyan); color: #0b1020; }
+  .flow-step.done .flow-num { background: var(--emerald); color: #0b1020; }
+  .flow-step h4 { margin: 0 0 4px; font-size: 13.5px; }
+  .flow-step .actor { font-family: var(--mono); font-size: 11px; color: var(--violet); margin-bottom: 6px; }
+  .flow-step p { margin: 0; font-size: 12px; color: var(--text-muted); }
+
+  .flow-detail-box {
+    display: grid;
+    grid-template-columns: 1.2fr 1fr;
+    gap: 16px;
+    margin-top: 8px;
+  }
+  @media (max-width: 900px) {
+    .flow-detail-box { grid-template-columns: 1fr; }
+  }
+  pre.code-block {
+    margin: 0;
+    background: #070b16;
+    border: 1px solid var(--border);
+    border-radius: 10px;
+    padding: 12px 14px;
+    font-family: var(--mono);
+    font-size: 12px;
+    color: #a5f3fc;
+    overflow-x: auto;
+    white-space: pre-wrap;
+  }
+
+  /* Tables */
+  table.data-table {
+    width: 100%;
+    border-collapse: collapse;
+    font-size: 13px;
+  }
+  table.data-table th, table.data-table td {
+    text-align: left;
+    padding: 10px 12px;
+    border-bottom: 1px solid var(--border);
+    vertical-align: top;
+  }
+  table.data-table th {
+    color: var(--text-muted);
+    font-size: 11.5px;
+    text-transform: uppercase;
+    letter-spacing: 0.6px;
+    background: rgba(255,255,255,0.02);
+  }
+  table.data-table tr:hover td { background: rgba(255,255,255,0.025); }
+  code {
+    font-family: var(--mono);
+    font-size: 12px;
+    background: rgba(255,255,255,0.07);
+    padding: 1px 5px;
+    border-radius: 4px;
+    color: #bae6fd;
+  }
+
+  /* Threading Swimlanes */
+  .swimlane-grid {
+    display: grid;
+    grid-template-columns: repeat(3, 1fr);
+    gap: 16px;
+    margin-bottom: 20px;
+  }
+  @media (max-width: 950px) {
+    .swimlane-grid { grid-template-columns: 1fr; }
+  }
+  .lane {
+    background: var(--bg-card);
+    border: 1px solid var(--border);
+    border-radius: 12px;
+    padding: 16px;
+  }
+  .lane h3 {
+    margin: 0 0 10px;
+    font-size: 14.5px;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+  }
+  .lane-item {
+    background: rgba(7, 11, 22, 0.55);
+    border: 1px solid var(--border);
+    border-radius: 8px;
+    padding: 9px 11px;
+    margin-bottom: 8px;
+    font-size: 12.5px;
+  }
+  .lane-item b { display: block; margin-bottom: 2px; font-size: 13px; }
+
+  /* Search input */
+  .search-input {
+    background: rgba(7, 11, 22, 0.75);
+    border: 1px solid var(--border);
+    border-radius: 8px;
+    padding: 7px 12px;
+    color: var(--text);
+    font-size: 13px;
+    width: 260px;
+    font-family: inherit;
+  }
+  .search-input:focus { outline: none; border-color: var(--cyan); }
+</style>
+</head>
+<body>
+
+<header>
+  <div class="header-inner">
+    <div class="brand">
+      <div class="brand-logo">🎤</div>
+      <div>
+        <h1>Karapaoke 技術架構與資料流互動圖表</h1>
+        <p>Desktop YouTube KTV System · Tkinter + Triple-VLC + yt-dlp</p>
+      </div>
+    </div>
+    <div class="kpi-strip">
+      <span class="kpi-pill">核心程式 <b>3 支 Python 模組</b></span>
+      <span class="kpi-pill">播放引擎 <b>3 獨立 VLC Instance</b></span>
+      <span class="kpi-pill">串流容錯 <b>12 組 YT Client 降級鏈</b></span>
+      <span class="kpi-pill">持久化 <b>karaoke_data.json</b></span>
+    </div>
+  </div>
+  <nav class="tabs" id="mainTabs">
+    <button class="tab-btn active" data-tab="arch">🏛️ 系統架構圖</button>
+    <button class="tab-btn" data-tab="state">🔄 播放狀態機模擬器</button>
+    <button class="tab-btn" data-tab="flows">🌊 互動資料流追蹤</button>
+    <button class="tab-btn" data-tab="threads">🧵 執行緒與三 VLC 引擎</button>
+    <button class="tab-btn" data-tab="files">📦 檔案與設定參考</button>
+  </nav>
+</header>
+
+<main>
+  <!-- ==================== TAB 1: ARCHITECTURE ==================== -->
+  <section class="panel active" id="tab-arch">
+    <div class="grid-arch">
+      <div class="card">
+        <div class="card-header">
+          <h2 class="card-title">分層系統架構圖 <span class="badge b-cyan">點擊節點查看詳情</span></h2>
+          <div class="toolbar" style="margin:0;">
+            <button class="btn active-filter" data-layer="all">全部顯示</button>
+            <button class="btn" data-layer="ui">UI 呈現層</button>
+            <button class="btn" data-layer="core">核心狀態/播放</button>
+            <button class="btn" data-layer="media">媒體/外部</button>
+          </div>
+        </div>
+        <div class="svg-wrap">
+          <svg class="diagram" id="archSvg" viewBox="0 0 880 570" xmlns="http://www.w3.org/2000/svg">
+            <defs>
+              <marker id="arrowCyan" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+                <path d="M 0 1 L 10 5 L 0 9 z" fill="#38bdf8" />
+              </marker>
+              <marker id="arrowEmerald" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+                <path d="M 0 1 L 10 5 L 0 9 z" fill="#34d399" />
+              </marker>
+              <marker id="arrowAmber" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+                <path d="M 0 1 L 10 5 L 0 9 z" fill="#fbbf24" />
+              </marker>
+              <marker id="arrowViolet" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+                <path d="M 0 1 L 10 5 L 0 9 z" fill="#a78bfa" />
+              </marker>
+            </defs>
+
+            <!-- Layer Bands -->
+            <rect x="14" y="14" width="852" height="114" rx="12" fill="rgba(56,189,248,0.05)" stroke="rgba(56,189,248,0.22)" stroke-dasharray="4 4"/>
+            <text x="28" y="34" fill="#38bdf8" font-size="11.5" font-weight="700" font-family="monospace">LAYER 1 · PRESENTATION &amp; INPUT (karaoke.py / Tkinter Main Thread)</text>
+
+            <rect x="14" y="144" width="852" height="148" rx="12" fill="rgba(167,139,250,0.05)" stroke="rgba(167,139,250,0.22)" stroke-dasharray="4 4"/>
+            <text x="28" y="164" fill="#a78bfa" font-size="11.5" font-weight="700" font-family="monospace">LAYER 2 · ORCHESTRATION, STATE MACHINE &amp; TRIPLE-VLC ENGINE (karaoke.py)</text>
+
+            <rect x="14" y="308" width="852" height="122" rx="12" fill="rgba(52,211,153,0.05)" stroke="rgba(52,211,153,0.22)" stroke-dasharray="4 4"/>
+            <text x="28" y="328" fill="#34d399" font-size="11.5" font-weight="700" font-family="monospace">LAYER 3 · MEDIA HELPERS, CONFIG &amp; LOCAL STORAGE (ktv_media.py / ktv_settings.py / JSON)</text>
+
+            <rect x="14" y="446" width="852" height="108" rx="12" fill="rgba(251,191,36,0.05)" stroke="rgba(251,191,36,0.22)" stroke-dasharray="4 4"/>
+            <text x="28" y="466" fill="#fbbf24" font-size="11.5" font-weight="700" font-family="monospace">LAYER 4 · EXTERNAL RUNTIME &amp; NETWORK SERVICES</text>
+
+            <!-- Edges -->
+            <g id="archEdges">
+              <path class="edge-line" data-from="ui_left" data-to="state_mgr" d="M 155 112 L 155 178" stroke="#38bdf8" stroke-width="1.8" fill="none" marker-end="url(#arrowCyan)"/>
+              <path class="edge-line" data-from="ui_right" data-to="vlc_engine" d="M 445 112 L 445 178" stroke="#38bdf8" stroke-width="1.8" fill="none" marker-end="url(#arrowCyan)"/>
+              <path class="edge-line" data-from="ui_keys" data-to="state_mgr" d="M 730 112 L 730 142 L 220 142 L 220 178" stroke="#38bdf8" stroke-width="1.5" fill="none" marker-end="url(#arrowCyan)"/>
+              <path class="edge-line" data-from="state_mgr" data-to="vlc_engine" d="M 278 225 L 328 225" stroke="#a78bfa" stroke-width="2" fill="none" marker-end="url(#arrowViolet)"/>
+              <path class="edge-line" data-from="vlc_engine" data-to="watchdog" d="M 568 225 L 612 225" stroke="#a78bfa" stroke-width="1.8" fill="none" marker-end="url(#arrowViolet)"/>
+              <path class="edge-line" data-from="watchdog" data-to="state_mgr" d="M 730 272 L 730 286 L 155 286 L 155 274" stroke="#a78bfa" stroke-width="1.5" fill="none" marker-end="url(#arrowViolet)"/>
+              <path class="edge-line" data-from="state_mgr" data-to="media_mod" d="M 155 272 L 155 344" stroke="#34d399" stroke-width="2" fill="none" marker-end="url(#arrowEmerald)"/>
+              <path class="edge-line" data-from="state_mgr" data-to="settings_mod" d="M 240 272 L 240 300 L 445 300 L 445 344" stroke="#34d399" stroke-width="1.6" fill="none" marker-end="url(#arrowEmerald)"/>
+              <path class="edge-line" data-from="state_mgr" data-to="json_store" d="M 265 272 L 265 294 L 730 294 L 730 344" stroke="#34d399" stroke-width="1.6" fill="none" marker-end="url(#arrowEmerald)"/>
+              <path class="edge-line" data-from="media_mod" data-to="settings_mod" d="M 285 382 L 330 382" stroke="#34d399" stroke-width="1.5" fill="none" marker-end="url(#arrowEmerald)"/>
+              <path class="edge-line" data-from="media_mod" data-to="yt_ext" d="M 155 416 L 155 480" stroke="#fbbf24" stroke-width="2" fill="none" marker-end="url(#arrowAmber)"/>
+              <path class="edge-line" data-from="vlc_engine" data-to="libvlc_ext" d="M 445 272 L 445 296 L 570 296 L 570 438 L 480 438 L 480 480" stroke="#fbbf24" stroke-width="1.8" fill="none" marker-end="url(#arrowAmber)"/>
+              <path class="edge-line" data-from="media_mod" data-to="libvlc_ext" d="M 230 416 L 230 455 L 430 455 L 430 480" stroke="#fbbf24" stroke-width="1.5" fill="none" marker-end="url(#arrowAmber)"/>
+            </g>
+
+            <!-- Layer 1 Nodes -->
+            <g class="node-group selected" data-id="ui_left" data-layer="ui">
+              <rect class="box" x="36" y="46" width="242" height="66" rx="10" fill="#172448" stroke="#38bdf8" stroke-width="1.6"/>
+              <text x="50" y="70" fill="#f8fafc" font-size="13" font-weight="700">左側點歌與清單面板</text>
+              <text x="50" y="90" fill="#94a3b8" font-size="11" font-family="monospace">Search / History / ★Fav + Queue</text>
+            </g>
+
+            <g class="node-group" data-id="ui_right" data-layer="ui">
+              <rect class="box" x="318" y="46" width="256" height="66" rx="10" fill="#172448" stroke="#38bdf8" stroke-width="1.6"/>
+              <text x="332" y="70" fill="#f8fafc" font-size="13" font-weight="700">右側三層影音視窗與字幕</text>
+              <text x="332" y="90" fill="#94a3b8" font-size="11" font-family="monospace">song/bgm/gap surfaces + caption</text>
+            </g>
+
+            <g class="node-group" data-id="ui_keys" data-layer="ui">
+              <rect class="box" x="612" y="46" width="234" height="66" rx="10" fill="#172448" stroke="#38bdf8" stroke-width="1.6"/>
+              <text x="626" y="70" fill="#f8fafc" font-size="13" font-weight="700">控制列與快捷鍵系統</text>
+              <text x="626" y="90" fill="#94a3b8" font-size="11" font-family="monospace">Space/N/F/F11/Esc + Vol Slider</text>
+            </g>
+
+            <!-- Layer 2 Nodes -->
+            <g class="node-group" data-id="state_mgr" data-layer="core">
+              <rect class="box" x="36" y="178" width="242" height="94" rx="10" fill="#211d4a" stroke="#a78bfa" stroke-width="1.6"/>
+              <text x="50" y="203" fill="#f8fafc" font-size="13" font-weight="700">核心狀態機與排程器</text>
+              <text x="50" y="223" fill="#c4b5fd" font-size="11" font-family="monospace">mode: bg | song | gap</text>
+              <text x="50" y="242" fill="#94a3b8" font-size="11">BGM 洗牌袋 · 串流快取 (30m)</text>
+              <text x="50" y="258" fill="#94a3b8" font-size="11">Daemon Threads → _ui() 回呼</text>
+            </g>
+
+            <g class="node-group" data-id="vlc_engine" data-layer="core">
+              <rect class="box" x="328" y="178" width="240" height="94" rx="10" fill="#211d4a" stroke="#a78bfa" stroke-width="1.6"/>
+              <text x="342" y="203" fill="#f8fafc" font-size="13" font-weight="700">三獨立 VLC 播放引擎</text>
+              <text x="342" y="223" fill="#6ee7b7" font-size="11" font-family="monospace">1. song_instance / player</text>
+              <text x="342" y="240" fill="#7dd3fc" font-size="11" font-family="monospace">2. bgm_instance  / bgm_player</text>
+              <text x="342" y="257" fill="#fcd34d" font-size="11" font-family="monospace">3. gap_instance  / gap_player</text>
+            </g>
+
+            <g class="node-group" data-id="watchdog" data-layer="core">
+              <rect class="box" x="612" y="178" width="234" height="94" rx="10" fill="#211d4a" stroke="#a78bfa" stroke-width="1.6"/>
+              <text x="626" y="203" fill="#f8fafc" font-size="13" font-weight="700">健康檢查與容錯自癒</text>
+              <text x="626" y="223" fill="#fda4af" font-size="11" font-family="monospace">2s 歌曲音軌/卡頓監控</text>
+              <text x="626" y="241" fill="#94a3b8" font-size="11">4s BGM 續播存活檢查</text>
+              <text x="626" y="258" fill="#94a3b8" font-size="11">間奏預載監控 + BGM 降級</text>
+            </g>
+
+            <!-- Layer 3 Nodes -->
+            <g class="node-group" data-id="media_mod" data-layer="media">
+              <rect class="box" x="36" y="344" width="249" height="72" rx="10" fill="#102d2f" stroke="#34d399" stroke-width="1.6"/>
+              <text x="50" y="368" fill="#f8fafc" font-size="13" font-weight="700">媒體解析模組 (ktv_media.py)</text>
+              <text x="50" y="388" fill="#6ee7b7" font-size="11" font-family="monospace">yt-dlp 12-Client + Range 探測</text>
+              <text x="50" y="404" fill="#94a3b8" font-size="11">32/64-bit libvlc.dll 自動偵測</text>
+            </g>
+
+            <g class="node-group" data-id="settings_mod" data-layer="media">
+              <rect class="box" x="330" y="344" width="234" height="72" rx="10" fill="#102d2f" stroke="#34d399" stroke-width="1.6"/>
+              <text x="344" y="368" fill="#f8fafc" font-size="13" font-weight="700">設定中心 (ktv_settings.py)</text>
+              <text x="344" y="388" fill="#6ee7b7" font-size="11" font-family="monospace">BGM/Gap/Captions/Retries</text>
+              <text x="344" y="404" fill="#94a3b8" font-size="11">clean_title() 歌名雜訊過濾</text>
+            </g>
+
+            <g class="node-group" data-id="json_store" data-layer="media">
+              <rect class="box" x="612" y="344" width="234" height="72" rx="10" fill="#102d2f" stroke="#34d399" stroke-width="1.6"/>
+              <text x="626" y="368" fill="#f8fafc" font-size="13" font-weight="700">本地持久化 (karaoke_data.json)</text>
+              <text x="626" y="388" fill="#6ee7b7" font-size="11" font-family="monospace">history (max 100) + favorites</text>
+              <text x="626" y="404" fill="#94a3b8" font-size="11">同時回饋為 BGM 單曲池 (S1..Sn)</text>
+            </g>
+
+            <!-- Layer 4 Nodes -->
+            <g class="node-group" data-id="yt_ext" data-layer="media">
+              <rect class="box" x="36" y="480" width="320" height="60" rx="10" fill="#312312" stroke="#fbbf24" stroke-width="1.6"/>
+              <text x="50" y="504" fill="#fef3c7" font-size="13" font-weight="700">YouTube API / Media CDN</text>
+              <text x="50" y="524" fill="#fcd34d" font-size="11" font-family="monospace">ytsearch10 · Playlist · H.264/HLS/DASH Streams</text>
+            </g>
+
+            <g class="node-group" data-id="libvlc_ext" data-layer="media">
+              <rect class="box" x="396" y="480" width="450" height="60" rx="10" fill="#312312" stroke="#fbbf24" stroke-width="1.6"/>
+              <text x="410" y="504" fill="#fef3c7" font-size="13" font-weight="700">VLC Media Player Runtime (libvlc.dll + OS Audio/HWND)</text>
+              <text x="410" y="524" fill="#fcd34d" font-size="11" font-family="monospace">--avcodec-hw=none (軟體解碼) · --network-caching=2000ms</text>
+            </g>
+          </svg>
+        </div>
+      </div>
+
+      <!-- Inspector -->
+      <div class="card inspector-sticky" id="archInspector">
+        <!-- Populated dynamically -->
+      </div>
+    </div>
+  </section>
+
+  <!-- ==================== TAB 2: STATE MACHINE ==================== -->
+  <section class="panel" id="tab-state">
+    <div class="sim-layout">
+      <div class="card">
+        <div class="card-header">
+          <h2 class="card-title">播放狀態機 (<code>self.mode</code>) 與事件模擬</h2>
+          <button class="btn" id="simResetBtn">↺ 重置狀態</button>
+        </div>
+
+        <div class="svg-wrap" style="margin-bottom: 14px;">
+          <svg class="diagram" id="stateSvg" viewBox="0 0 700 310" xmlns="http://www.w3.org/2000/svg">
+            <defs>
+              <marker id="stArrow" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+                <path d="M 0 1 L 10 5 L 0 9 z" fill="#94a3b8" />
+              </marker>
+            </defs>
+
+            <!-- Transitions -->
+            <path d="M 190 118 Q 260 46 330 118" stroke="#38bdf8" stroke-width="2" fill="none" marker-end="url(#stArrow)"/>
+            <text x="260" y="66" fill="#7dd3fc" font-size="11" text-anchor="middle">_enqueue() 點歌</text>
+
+            <path d="M 330 155 Q 260 225 190 155" stroke="#34d399" stroke-width="2" fill="none" marker-end="url(#stArrow)"/>
+            <text x="260" y="212" fill="#6ee7b7" font-size="11" text-anchor="middle">播畢/跳過且佇列空 (直返 BGM)</text>
+
+            <path d="M 465 118 Q 520 56 565 110" stroke="#fbbf24" stroke-width="2" fill="none" marker-end="url(#stArrow)"/>
+            <text x="520" y="66" fill="#fcd34d" font-size="11" text-anchor="middle">播畢/跳過且有下一首</text>
+
+            <path d="M 565 162 Q 520 218 465 155" stroke="#a78bfa" stroke-width="2" fill="none" marker-end="url(#stArrow)"/>
+            <text x="522" y="208" fill="#c4b5fd" font-size="11" text-anchor="middle">10s 結束 / Skip / 5s 降級結束</text>
+
+            <path d="M 605 178 L 605 228" stroke="#fb7185" stroke-width="1.8" stroke-dasharray="4 3" fill="none" marker-end="url(#stArrow)"/>
+            <text x="613" y="207" fill="#fda4af" font-size="10.5">無聲/預載失敗</text>
+
+            <!-- State Nodes -->
+            <g id="st_bg">
+              <rect x="30" y="96" width="160" height="82" rx="14" fill="#172448" stroke="#38bdf8" stroke-width="2.5"/>
+              <text x="110" y="124" fill="#fff" font-size="14" font-weight="700" text-anchor="middle">mode = "bg"</text>
+              <text x="110" y="144" fill="#7dd3fc" font-size="11" text-anchor="middle">背景音樂輪播</text>
+              <text x="110" y="162" fill="#94a3b8" font-size="10.5" text-anchor="middle">字幕: 請點歌 / 沒歌啦</text>
+            </g>
+
+            <g id="st_song">
+              <rect x="310" y="96" width="160" height="82" rx="14" fill="#102d2f" stroke="#34d399" stroke-width="1.8"/>
+              <text x="390" y="124" fill="#fff" font-size="14" font-weight="700" text-anchor="middle">mode = "song"</text>
+              <text x="390" y="144" fill="#6ee7b7" font-size="11" text-anchor="middle">點播歌曲播放中</text>
+              <text x="390" y="162" fill="#94a3b8" font-size="10.5" text-anchor="middle">背景靜音預載 Gap</text>
+            </g>
+
+            <g id="st_gap">
+              <rect x="530" y="96" width="150" height="82" rx="14" fill="#312312" stroke="#fbbf24" stroke-width="1.8"/>
+              <text x="605" y="124" fill="#fff" font-size="14" font-weight="700" text-anchor="middle">mode = "gap"</text>
+              <text x="605" y="144" fill="#fcd34d" font-size="11" text-anchor="middle">10s 間奏過場影片</text>
+              <text x="605" y="162" fill="#94a3b8" font-size="10.5" text-anchor="middle">字幕: 下一首: ...</text>
+            </g>
+
+            <g id="st_fallback">
+              <rect x="510" y="230" width="174" height="62" rx="12" fill="#331524" stroke="#fb7185" stroke-width="1.6"/>
+              <text x="597" y="255" fill="#fecdd3" font-size="12.5" font-weight="700" text-anchor="middle">BGM 5s 降級過場</text>
+              <text x="597" y="274" fill="#fda4af" font-size="10.5" text-anchor="middle">_transition_bgm_fallback()</text>
+            </g>
+          </svg>
+        </div>
+
+        <div class="toolbar">
+          <button class="btn primary" id="evEnqueue">➕ 點一首歌 (_enqueue)</button>
+          <button class="btn" id="evSongEnd">⏭ 歌曲播畢 / Skip</button>
+          <button class="btn" id="evGapEnd">⏱ 間奏結束</button>
+          <button class="btn" id="evGapFail">⚠️ 模擬間奏無聲降級</button>
+          <button class="btn" id="evAudioLost">🔧 模擬音軌遺失自癒</button>
+        </div>
+        <p style="margin:6px 0 0; font-size:12.5px; color:var(--text-muted);">
+          💡 觀察關鍵不變量：<b>同一時間永遠只有一個 VLC Player 發出聲音</b>。點歌只會暫停（<code>set_pause(1)</code>）BGM 而非停止，因此佇列清空時可從精確秒數續播。
+        </p>
+      </div>
+
+      <div class="card">
+        <div class="card-header">
+          <h2 class="card-title">即時畫面與三 VLC 狀態監視</h2>
+          <span class="badge b-emerald" id="simQueueBadge">佇列: 0 首</span>
+        </div>
+
+        <div class="mock-screen">
+          <div class="mock-screen-bg" id="mockBg"></div>
+          <div class="mock-surface-tag" id="mockSurface">tkraise(): bgm_surface</div>
+          <div class="mock-now-playing" id="mockNowPlaying">🎵 BGM: [L3] 背景音樂輪播中</div>
+          <div class="mock-caption" id="mockCaption">請點歌</div>
+        </div>
+
+        <div class="vlc-meters">
+          <div class="vlc-meter" id="meterSong">
+            <h5 style="color:var(--emerald)">song_player</h5>
+            <div class="vlc-state-txt" id="meterSongTxt">Stopped · 靜音</div>
+          </div>
+          <div class="vlc-meter audible" id="meterBgm">
+            <h5 style="color:var(--cyan)">bgm_player</h5>
+            <div class="vlc-state-txt" id="meterBgmTxt">🔊 Playing (Vol 80)</div>
+          </div>
+          <div class="vlc-meter" id="meterGap">
+            <h5 style="color:var(--amber)">gap_player</h5>
+            <div class="vlc-state-txt" id="meterGapTxt">Idle · 尚未預載</div>
+          </div>
+        </div>
+
+        <div style="font-size:12px; color:var(--text-muted); margin-bottom:6px; font-weight:600;">事件與狀態轉換紀錄：</div>
+        <div class="sim-log" id="simLog"></div>
+      </div>
+    </div>
+  </section>
+
+  <!-- ==================== TAB 3: DATA FLOWS ==================== -->
+  <section class="panel" id="tab-flows">
+    <div class="card">
+      <div class="card-header">
+        <h2 class="card-title">核心資料流逐步追蹤</h2>
+        <div style="display:flex; gap:8px;">
+          <button class="btn" id="flowPrev">◀ 上一步</button>
+          <button class="btn primary" id="flowPlay">▶ 自動播放</button>
+          <button class="btn" id="flowNext">下一步 ▶</button>
+        </div>
+      </div>
+
+      <div class="flow-selector" id="flowSelector"></div>
+      <div class="flow-track" id="flowTrack"></div>
+
+      <div class="flow-detail-box">
+        <div class="card" style="background:var(--bg-card); box-shadow:none;">
+          <h3 id="flowDetailTitle" style="margin:0 0 8px; font-size:15px;"></h3>
+          <p id="flowDetailDesc" style="margin:0 0 10px; font-size:13.5px; color:#cbd5e1;"></p>
+          <div class="chip-list" id="flowDetailTags"></div>
+        </div>
+        <div class="card" style="background:var(--bg-card); box-shadow:none;">
+          <div style="font-size:12px; color:var(--text-muted); margin-bottom:6px; font-weight:600;">此步驟資料結構 / 呼叫範例</div>
+          <pre class="code-block" id="flowDetailPayload"></pre>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- ==================== TAB 4: CONCURRENCY & TRIPLE VLC ==================== -->
+  <section class="panel" id="tab-threads">
+    <div class="swimlane-grid">
+      <div class="lane">
+        <h3><span>🖥️ Main Thread (Tkinter)</span><span class="badge b-cyan">UI 唯一寫入者</span></h3>
+        <div class="lane-item">
+          <b>事件迴圈 <code>root.mainloop()</code></b>
+          所有 Widget 更新、<code>Treeview</code> 刷新、<code>tkraise()</code> 與字幕切換皆必須在此執行。
+        </div>
+        <div class="lane-item">
+          <b>定時器排程 <code>root.after()</code></b>
+          驅動 2s 歌曲健康檢查、2s 間奏預載檢查、4s BGM 續播存活檢查、5s 確認播放計時器與 10s 間奏結束計時器。
+        </div>
+        <div class="lane-item">
+          <b>跨執行緒匯流 <code>_ui(fn, *args)</code></b>
+          封裝 <code>root.after(0, ...)</code>，確保背景與 VLC 執行緒安全回到主執行緒修改狀態。
+        </div>
+      </div>
+
+      <div class="lane">
+        <h3><span>⚙️ Daemon Worker Threads</span><span class="badge b-emerald">網路 I/O 隔離</span></h3>
+        <div class="lane-item">
+          <b>搜尋與清單載入</b>
+          <code>search_youtube()</code> 與 <code>playlist_tracks()</code> 在背景執行，避免 UI 卡死。
+        </div>
+        <div class="lane-item">
+          <b>串流解析與快取預取</b>
+          <code>_load_song</code>、<code>_play_bgm_track</code>、<code>_prefetch</code> 與 <code>_prepare_gap_clip</code> 呼叫 <code>extract_stream()</code> + Range 64KB 探測。
+        </div>
+        <div class="lane-item">
+          <b>防競態機制 (Race Guard)</b>
+          使用 <code>_bgm_token</code> 單調遞增序號與 <code>self.current_song is song</code> 參考比對，丟棄過期回呼。
+        </div>
+      </div>
+
+      <div class="lane">
+        <h3><span>🎞️ VLC Native Callback Threads</span><span class="badge b-amber">LibVLC C 層事件</span></h3>
+        <div class="lane-item">
+          <b>歌曲事件</b>
+          <code>MediaPlayerEndReached</code> → <code>_on_song_end</code><br/>
+          <code>MediaPlayerEncounteredError</code> → <code>_on_song_error</code>
+        </div>
+        <div class="lane-item">
+          <b>背景音樂事件</b>
+          播畢觸發 <code>_on_bgm_end</code> 切下一首；錯誤觸發 <code>_on_bgm_error_event</code> 清除快取並指數退避重試。
+        </div>
+        <div class="lane-item">
+          <b>間奏影片事件</b>
+          <code>_on_gap_error</code> 立即清除間奏快取並無縫降級為 BGM 5 秒過場。
+        </div>
+      </div>
+    </div>
+
+    <div class="card">
+      <div class="card-header">
+        <h2 class="card-title">三獨立 VLC Instance 設計矩陣</h2>
+        <span class="badge b-violet">為何不使用單一 VLC Instance？</span>
+      </div>
+      <div style="overflow-x:auto;">
+        <table class="data-table">
+          <thead>
+            <tr>
+              <th>播放器角色</th>
+              <th>Instance / Player 變數</th>
+              <th>綁定視窗 Surface</th>
+              <th>生命週期與音訊策略</th>
+              <th>解決的工程痛點</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr>
+              <td><span class="badge b-emerald">主歌播放</span></td>
+              <td><code>song_instance</code><br/><code>self.player</code></td>
+              <td><code>song_surface</code></td>
+              <td>播歌時獨占發聲；每 2s 檢查音量/靜音/進度/音軌；異常時於 <code>pos_s</code> 熱重載 (最多 2 次)。</td>
+              <td>防止間奏靜音預載影響主歌音訊輸出；解決分離音軌 (<code>input-slave</code>) 中途 403 失聲問題。</td>
+            </tr>
+            <tr>
+              <td><span class="badge b-cyan">背景音樂</span></td>
+              <td><code>bgm_instance</code><br/><code>self.bgm_player</code></td>
+              <td><code>bgm_surface</code></td>
+              <td>點歌時僅 <code>set_pause(1)</code> 並記錄 <code>_bgm_saved</code>；佇列空時原秒數續播，並做 4s 防卡死檢查。</td>
+              <td>不需重新解析串流即可無縫續播，同時兼任間奏失敗時的 5s 降級備援。</td>
+            </tr>
+            <tr>
+              <td><span class="badge b-amber">間奏過場</span></td>
+              <td><code>gap_instance</code><br/><code>self.gap_player</code></td>
+              <td><code>gap_surface</code></td>
+              <td>僅在 <code>mode == "song"</code> 時預載，以 <code>mute=True, vol=0</code> 播放 800ms 後暫停待命，切歌時瞬間 unmute。</td>
+              <td>消除歌曲切換間的緩衝黑畫面；獨立 HWND 避免 VLC 彈出獨立頂層視窗。</td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+      <p style="margin:12px 0 0; font-size:13px; color:var(--text-muted);">
+        📌 <b>硬體解碼關閉 (<code>--avcodec-hw=none</code>)</b>：Windows 上同時存在 3 個 VLC 實例時容易耗盡 D3D11VA 硬體解碼表面（picture allocation failed），因此改採 720p H.264 軟體解碼換取極高穩定度。
+      </p>
+    </div>
+  </section>
+
+  <!-- ==================== TAB 5: FILES & CONFIG ==================== -->
+  <section class="panel" id="tab-files">
+    <div class="card" style="margin-bottom: 18px;">
+      <div class="card-header">
+        <h2 class="card-title">專案檔案職責總覽</h2>
+      </div>
+      <div style="overflow-x:auto;">
+        <table class="data-table">
+          <thead>
+            <tr>
+              <th>檔案</th>
+              <th>行數 / 大小</th>
+              <th>核心職責</th>
+              <th>主要相依</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr>
+              <td><code>karaoke.py</code></td>
+              <td>1,357 行 (~58 KB)</td>
+              <td>Tkinter GUI、<code>KaraokeApp</code> 狀態機、三 VLC 引擎控制、佇列管理、串流快取、健康監控與 JSON 持久化。</td>
+              <td><code>tkinter</code>, <code>threading</code>, <code>ktv_media</code>, <code>ktv_settings</code></td>
+            </tr>
+            <tr>
+              <td><code>ktv_media.py</code></td>
+              <td>181 行 (~7.4 KB)</td>
+              <td>Windows 32/64-bit <code>libvlc.dll</code> 自動定位、YouTube 搜尋、12 客戶端串流萃取、64KB Range 探測、播放清單與片長讀取。</td>
+              <td><code>yt_dlp</code>, <code>python-vlc</code>, <code>urllib.request</code></td>
+            </tr>
+            <tr>
+              <td><code>ktv_settings.py</code></td>
+              <td>120 行 (~5.7 KB)</td>
+              <td>集中管理 BGM 清單、間奏來源、字幕文字、緩衝與重試參數、<code>YT_CLIENT_ATTEMPTS</code> 與 <code>clean_title()</code>。</td>
+              <td><code>re</code>, <code>os</code></td>
+            </tr>
+            <tr>
+              <td><code>karaoke_data.json</code></td>
+              <td>自動生成</td>
+              <td>儲存 <code>history</code>（最多 100 筆含 <code>played_at</code>）與 <code>favorites</code>，啟動時載入並併入 BGM 單曲池。</td>
+              <td>UTF-8 JSON</td>
+            </tr>
+            <tr>
+              <td><code>requirements.txt</code></td>
+              <td>2 行</td>
+              <td>外部套件宣告：<code>yt-dlp</code>、<code>python-vlc</code>（另需系統安裝匹配位元的 VLC Media Player）。</td>
+              <td>pip / winget</td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+    </div>
+
+    <div class="card">
+      <div class="card-header">
+        <h2 class="card-title">關鍵設定參數 (<code>ktv_settings.py</code>)</h2>
+        <input type="text" class="search-input" id="cfgSearch" placeholder="搜尋參數名稱或用途..." />
+      </div>
+      <div style="overflow-x:auto;">
+        <table class="data-table" id="cfgTable">
+          <thead>
+            <tr>
+              <th>常數 / 函式</th>
+              <th>預設值</th>
+              <th>用途與調校意義</th>
+            </tr>
+          </thead>
+          <tbody></tbody>
+        </table>
+      </div>
+    </div>
+  </section>
+</main>
+
+<script>
+// ==================== TAB SWITCHING ====================
+document.querySelectorAll('#mainTabs .tab-btn').forEach(btn => {
+  btn.addEventListener('click', () => {
+    document.querySelectorAll('#mainTabs .tab-btn').forEach(b => b.classList.remove('active'));
+    document.querySelectorAll('main .panel').forEach(p => p.classList.remove('active'));
+    btn.classList.add('active');
+    document.getElementById('tab-' + btn.dataset.tab).classList.add('active');
+  });
+});
+
+// ==================== TAB 1: ARCHITECTURE INSPECTOR ====================
+const ARCH_NODES = {
+  ui_left: {
+    title: "左側點歌與清單面板",
+    file: "karaoke.py · _build_left_panel() / _build_*_tab()",
+    badge: ["UI 呈現層", "b-cyan"],
+    desc: "由 ttk.Notebook（Search / History / ★ Favorites 三個分頁）與固定顯示於下方的 Queue Treeview 組成，提供雙擊點歌、收藏、移除與上下調整歌序。",
+    functions: ["_on_search", "_show_search_results", "_enqueue", "_remove_from_queue", "_move_up", "_move_down", "_favorite_from_*"],
+    points: [
+      "搜尋自動附加 'karaoke' 關鍵字，並透過 clean_title() 去除 KTV / 伴唱雜訊。",
+      "History 與 Favorites 資料來自 karaoke_data.json，皆支援直接雙擊加入佇列。"
+    ]
+  },
+  ui_right: {
+    title: "右側三層影音視窗與字幕",
+    file: "karaoke.py · _build_right_panel() / _bind_surfaces()",
+    badge: ["UI 呈現層", "b-cyan"],
+    desc: "video_frame 內疊放三個全尺寸 tk.Frame（song_surface / bgm_surface / gap_surface），分別綁定各自 VLC Player 的 HWND，透過 tkraise() 切換畫面並以 caption_label.lift() 保持字幕置頂。",
+    functions: ["_bind_surfaces", "_raise_surface", "_rebind_hwnd", "_set_caption", "_show_song_video", "_show_bgm_video"],
+    points: [
+      "每個 VLC Player 擁有獨立 HWND，避免共用視窗控制代碼時 VLC 彈出獨立視窗。",
+      "字幕動態切換：首次點歌前顯示「請點歌」，播完佇列顯示「沒歌啦」，過場顯示「下一首: <歌名>」。"
+    ]
+  },
+  ui_keys: {
+    title: "控制列與快捷鍵系統",
+    file: "karaoke.py · _bind_keys() / _toggle_pause() / _skip()",
+    badge: ["UI 呈現層", "b-cyan"],
+    desc: "提供播放控制按鈕（Pause / Skip / ★ Fav / Volume Slider）與全域鍵盤快捷鍵，並針對搜尋輸入框焦點做防誤觸保護。",
+    functions: ["_bind_keys", "_toggle_pause", "_skip", "_favorite_current", "_on_volume_change", "_toggle_fullscreen"],
+    points: [
+      "焦點在 search_entry 時自動忽略 Space / N / F，避免打字時誤觸暫停或切歌。",
+      "F11 / Esc 切換全螢幕後延遲 100ms 呼叫 _rebind_hwnd() 確保 VLC 畫面正確重繪。"
+    ]
+  },
+  state_mgr: {
+    title: "核心狀態機與排程器",
+    file: "karaoke.py · KaraokeApp (mode: bg | song | gap)",
+    badge: ["核心邏輯層", "b-violet"],
+    desc: "應用程式的中樞大腦：管理 bg / song / gap 三態轉換、BGM 洗牌袋（Shuffle-Bag）演算法、30 分鐘串流 URL 快取（_stream_cache）與背景執行緒結果回傳。",
+    functions: ["_play_next", "_begin_song_transition", "_finish_song_transition", "_pick_bgm", "_get_stream", "_prefetch", "_ui"],
+    points: [
+      "BGM 洗牌袋確保清單曲目 (L1..Ln) 與單曲/歷史/收藏 (S1..Sm) 每輪不重複且不連續播同一首。",
+      "預先呼叫 _prefetch() 解析下一首 BGM 串流，縮短切歌等待時間。"
+    ]
+  },
+  vlc_engine: {
+    title: "三獨立 VLC 播放引擎",
+    file: "karaoke.py · song_instance / bgm_instance / gap_instance",
+    badge: ["播放引擎層", "b-violet"],
+    desc: "建立三組完全隔離的 vlc.Instance 與 media_player，各自管理獨立音訊輸出與網路緩衝（2000ms），實現無縫間奏預載與 BGM 原點暫停續播。",
+    functions: ["_load_media", "_assert_audio", "_bgm_suspend", "_bgm_resume", "_load_gap_clip", "_start_gap_clip"],
+    points: [
+      "音訊隔離：gap_player 靜音預載時絕不會影響正在播放的 song_player。",
+      "在 play() 之後立即及 600ms 後再次呼叫 _assert_audio()，修正 VLC 在啟動前套用音量無效的特性。"
+    ]
+  },
+  watchdog: {
+    title: "健康檢查與容錯自癒",
+    file: "karaoke.py · _song_health_check() / _bgm_check_alive() / _gap_watch_parked()",
+    badge: ["可靠性層", "b-rose"],
+    desc: "多層看門狗持續監控串流狀態：偵測 403 過期、分離音軌失聲、畫面停滯或間奏無聲，自動清除失效快取並原秒數重載或降級至 BGM。",
+    functions: ["_song_health_check", "_reload_song_audio", "_playback_error", "_bgm_check_alive", "_gap_check", "_transition_bgm_fallback"],
+    points: [
+      "歌曲每 2 秒檢查音量漂移、進度停滯（連續 3 次）與音軌遺失（audio_get_track() == -1），自動於當前秒數重載最多 2 次。",
+      "一般錯誤採指數退避重試（最多 2 次）；BGM 連續失敗達 6 次則優雅停止避免無限迴圈。"
+    ]
+  },
+  media_mod: {
+    title: "媒體解析模組 (ktv_media.py)",
+    file: "ktv_media.py · extract_stream() / _url_opens()",
+    badge: ["媒體整合層", "b-emerald"],
+    desc: "封裝所有 VLC DLL 探索與 yt-dlp 網路呼叫，實作 12 組 YouTube Player Client 與格式降級策略，並在交付 VLC 前進行真實 HTTP Range 探測。",
+    functions: ["_setup_vlc_path", "load_vlc", "search_youtube", "extract_stream", "_url_opens", "video_duration", "playlist_tracks"],
+    points: [
+      "優先取得 H.264 (avc1 <= 720p) 影音合一串流，失敗才退回分離視訊+音訊（input-slave）。",
+      "_url_opens() 模擬 VLC 送出開放式 Range: bytes=0- 並讀取 64KB，過濾掉會回 403 的網址。"
+    ]
+  },
+  settings_mod: {
+    title: "設定中心 (ktv_settings.py)",
+    file: "ktv_settings.py · Constants & clean_title()",
+    badge: ["組態層", "b-emerald"],
+    desc: "將所有可客製化參數（BGM 清單、間奏影片、字幕、緩衝秒數、重試次數、VLC 參數與 YouTube 客戶端順序）集中管理，修改設定無需動到主程式。",
+    functions: ["_build_gap_sections", "clean_title", "YT_CLIENT_ATTEMPTS", "VLC_ARGS", "FORMAT_SELECTOR"],
+    points: [
+      "clean_title() 以正規表達式清除歌名中的 KTV、karaoke、伴唱(版) 與空括號。",
+      "GAP_SECTIONS 啟動時會自動過濾不存在的本地間奏檔案。"
+    ]
+  },
+  json_store: {
+    title: "本地持久化 (karaoke_data.json)",
+    file: "karaoke_data.json · _load_data() / _save_data()",
+    badge: ["儲存層", "b-emerald"],
+    desc: "以 UTF-8 JSON 格式保存使用者點播歷史（最多 100 筆）與收藏清單，除了呈現於左側分頁外，也會自動混入 BGM 洗牌池作為單曲輪播。",
+    functions: ["_load_data", "_save_data", "_add_to_history", "_add_to_favorites", "_remove_from_favorites_by_url"],
+    points: [
+      "每次載入與儲存都會對 title 執行 clean_title() 保持顯示一致。",
+      "收藏以 URL 去重；歷史紀錄每次播新歌（非音軌重載）時插入最前端並截斷至 100 筆。"
+    ]
+  },
+  yt_ext: {
+    title: "YouTube API / Media CDN",
+    file: "External Network Service",
+    badge: ["外部服務", "b-amber"],
+    desc: "提供卡拉 OK 影片搜尋、背景播放清單索引以及實際影音串流（HLS / 合併 MP4 / 分離 DASH），由 yt-dlp 解析並由 VLC 直接串流播放。",
+    functions: ["ytsearch10:<query> karaoke", "Playlist extract_flat", "googlevideo.com Range GET"],
+    points: [
+      "YouTube 串流網址具時效性與 Client 限制，本專案透過 30 分鐘快取 + 403 即時作廢重抓來維持穩定。"
+    ]
+  },
+  libvlc_ext: {
+    title: "VLC Media Player Runtime",
+    file: "libvlc.dll (VideoLAN VLC 3.x)",
+    badge: ["系統執行環境", "b-amber"],
+    desc: "底層原生影音解碼與網路串流引擎，透過 python-vlc 綁定操作，負責軟體解碼 H.264、渲染至 Tkinter HWND 與輸出系統音效。",
+    functions: ["libvlc.dll", "--avcodec-hw=none", "--network-caching=2000", ":input-slave"],
+    points: [
+      "位元數必須與 Python 一致（皆 64-bit 或皆 32-bit），否則 _setup_vlc_path() 會顯示明確診斷訊息。"
+    ]
+  }
+};
+
+function renderInspector(id) {
+  const n = ARCH_NODES[id];
+  if (!n) return;
+  const el = document.getElementById('archInspector');
+  el.innerHTML = `
+    <div style="display:flex; justify-content:space-between; align-items:center; gap:8px; margin-bottom:6px;">
+      <span class="badge ${n.badge[1]}">${n.badge[0]}</span>
+      <span style="font-size:11px; color:var(--text-muted);">點選其他節點切換檢視</span>
+    </div>
+    <h3 class="inspector-title">${n.title}</h3>
+    <div class="inspector-file">${n.file}</div>
+    <div class="inspector-desc">${n.desc}</div>
+    <div class="inspector-section">
+      <h4>關鍵函式 / 元件</h4>
+      <div class="chip-list">${n.functions.map(f => `<span class="chip">${f}</span>`).join('')}</div>
+    </div>
+    <div class="inspector-section">
+      <h4>核心設計重點</h4>
+      <ul class="bullet-list">${n.points.map(p => `<li>${p}</li>`).join('')}</ul>
+    </div>
+  `;
+
+  // Highlight node & connected edges
+  document.querySelectorAll('#archSvg .node-group').forEach(g => {
+    g.classList.toggle('selected', g.dataset.id === id);
+  });
+  document.querySelectorAll('#archEdges .edge-line').forEach(line => {
+    const connected = line.dataset.from === id || line.dataset.to === id;
+    line.classList.toggle('highlighted', connected);
+    line.classList.toggle('dimmed', !connected);
+  });
+}
+
+document.querySelectorAll('#archSvg .node-group').forEach(g => {
+  g.addEventListener('click', () => renderInspector(g.dataset.id));
+});
+
+document.querySelectorAll('[data-layer]').forEach(btn => {
+  if (btn.tagName !== 'BUTTON') return;
+  btn.addEventListener('click', () => {
+    document.querySelectorAll('button[data-layer]').forEach(b => b.classList.remove('active-filter'));
+    btn.classList.add('active-filter');
+    const layer = btn.dataset.layer;
+    document.querySelectorAll('#archSvg .node-group').forEach(g => {
+      g.classList.toggle('dimmed', layer !== 'all' && g.dataset.layer !== layer);
+    });
+  });
+});
+
+renderInspector('ui_left');
+
+// ==================== TAB 2: STATE MACHINE SIMULATOR ====================
+const SAMPLE_SONGS = [
+  "周杰倫 - 晴天", "彭佳慧 - 相見恨晚", "S.H.E - 熱帶雨林",
+  "ROSÉ & Bruno Mars - APT.", "伍佰 - 夢醒時分", "翁立友 - 堅持"
+];
+const sim = {
+  mode: "bg", // bg | song | gap | fallback
+  orderedOnce: false,
+  queue: [],
+  currentSong: null,
+  bgmPos: 42,
+  gapReady: false,
+  songIdx: 0
+};
+
+function addSimLog(msg) {
+  const log = document.getElementById('simLog');
+  const now = new Date().toTimeString().slice(0, 8);
+  const div = document.createElement('div');
+  div.innerHTML = `<span class="ts">[${now}]</span>${msg}`;
+  log.prepend(div);
+}
+
+function updateSimUI() {
+  // Highlight SVG states
+  const map = { bg: 'st_bg', song: 'st_song', gap: 'st_gap', fallback: 'st_fallback' };
+  Object.entries(map).forEach(([k, id]) => {
+    const rect = document.querySelector(`#${id} rect`);
+    const active = sim.mode === k;
+    rect.setAttribute('stroke-width', active ? '3.5' : '1.6');
+    rect.style.filter = active ? 'drop-shadow(0 0 12px rgba(56,189,248,0.65))' : 'none';
+  });
+
+  document.getElementById('simQueueBadge').textContent = `佇列: ${sim.queue.length} 首`;
+  const mockBg = document.getElementById('mockBg');
+  const mockSurface = document.getElementById('mockSurface');
+  const mockNow = document.getElementById('mockNowPlaying');
+  const mockCap = document.getElementById('mockCaption');
+
+  const mSong = document.getElementById('meterSong');
+  const mBgm = document.getElementById('meterBgm');
+  const mGap = document.getElementById('meterGap');
+  [mSong, mBgm, mGap].forEach(m => m.classList.remove('audible'));
+
+  if (sim.mode === 'bg') {
+    mockBg.style.background = 'linear-gradient(135deg, #0ea5e9, #1e1b4b)';
+    mockSurface.textContent = 'tkraise(): bgm_surface';
+    mockNow.textContent = `🎵 BGM: [L3] 背景音樂輪播中 (於 ${sim.bgmPos}s)`;
+    mockCap.textContent = sim.orderedOnce ? '沒歌啦' : '請點歌';
+    mBgm.classList.add('audible');
+    document.getElementById('meterSongTxt').textContent = 'Stopped · 閒置';
+    document.getElementById('meterBgmTxt').textContent = `🔊 Playing (${sim.bgmPos}s)`;
+    document.getElementById('meterGapTxt').textContent = 'Stopped · 不預載';
+  } else if (sim.mode === 'song') {
+    mockBg.style.background = 'linear-gradient(135deg, #10b981, #064e3b)';
+    mockSurface.textContent = 'tkraise(): song_surface';
+    mockNow.textContent = `♪ ${sim.currentSong}`;
+    mockCap.textContent = '';
+    mSong.classList.add('audible');
+    document.getElementById('meterSongTxt').textContent = '🔊 Playing (2s 監控中)';
+    document.getElementById('meterBgmTxt').textContent = `⏸ Paused (保存 ${sim.bgmPos}s)`;
+    document.getElementById('meterGapTxt').textContent = sim.gapReady ? '🔇 Paused · 已靜音預載' : '⏳ 預載中...';
+  } else if (sim.mode === 'gap') {
+    mockBg.style.background = 'linear-gradient(135deg, #f59e0b, #451a03)';
+    mockSurface.textContent = 'tkraise(): gap_surface';
+    mockNow.textContent = '🎬 隨機 10 秒間奏影片播放中';
+    mockCap.textContent = `下一首: ${sim.queue[0] || ''}`;
+    mGap.classList.add('audible');
+    document.getElementById('meterSongTxt').textContent = 'Ended · 待機';
+    document.getElementById('meterBgmTxt').textContent = `⏸ Paused (保存 ${sim.bgmPos}s)`;
+    document.getElementById('meterGapTxt').textContent = '🔊 Playing (10s 計時)';
+  } else if (sim.mode === 'fallback') {
+    mockBg.style.background = 'linear-gradient(135deg, #e11d48, #1e1b4b)';
+    mockSurface.textContent = 'tkraise(): bgm_surface (Fallback)';
+    mockNow.textContent = '🎵 BGM 5 秒降級過場補位';
+    mockCap.textContent = `下一首: ${sim.queue[0] || ''}`;
+    mBgm.classList.add('audible');
+    document.getElementById('meterSongTxt').textContent = 'Ended · 待機';
+    document.getElementById('meterBgmTxt').textContent = '🔊 Playing (5s 補位)';
+    document.getElementById('meterGapTxt').textContent = 'Stopped · 已清除失效快取';
+  }
+}
+
+document.getElementById('evEnqueue').addEventListener('click', () => {
+  const title = SAMPLE_SONGS[sim.songIdx++ % SAMPLE_SONGS.length];
+  sim.orderedOnce = true;
+  sim.queue.push(title);
+  if (sim.mode === 'bg') {
+    sim.currentSong = sim.queue.shift();
+    sim.mode = 'song';
+    sim.gapReady = true;
+    addSimLog(`點歌「${title}」→ 暫停 BGM (${sim.bgmPos}s)，切至 song_surface，寫入 history 並靜音預載 Gap。`);
+  } else {
+    addSimLog(`加入佇列「${title}」（目前佇列 ${sim.queue.length} 首）。`);
+  }
+  updateSimUI();
+});
+
+document.getElementById('evSongEnd').addEventListener('click', () => {
+  if (sim.mode !== 'song') {
+    addSimLog('目前不在播歌狀態（mode != "song"），略過此事件。');
+    return;
+  }
+  if (sim.queue.length > 0) {
+    sim.mode = 'gap';
+    addSimLog(`「${sim.currentSong}」結束 → 佇列尚有歌曲，切至 gap_surface 並 unmute 播放 10s 間奏。`);
+    sim.currentSong = null;
+  } else {
+    sim.mode = 'bg';
+    sim.currentSong = null;
+    sim.gapReady = false;
+    addSimLog(`佇列已空 → 跳過間奏，直接從 ${sim.bgmPos}s 續播 BGM 並顯示「沒歌啦」。`);
+  }
+  updateSimUI();
+});
+
+document.getElementById('evGapEnd').addEventListener('click', () => {
+  if (sim.mode !== 'gap' && sim.mode !== 'fallback') {
+    addSimLog('目前不在過場狀態，略過此事件。');
+    return;
+  }
+  if (sim.queue.length > 0) {
+    sim.currentSong = sim.queue.shift();
+    sim.mode = 'song';
+    sim.gapReady = true;
+    addSimLog(`過場結束 → 停止 gap_player，開始播放下一首「${sim.currentSong}」並重新預載下一段間奏。`);
+  } else {
+    sim.mode = 'bg';
+    addSimLog(`過場結束但佇列已空 → 回到 BGM 輪播。`);
+  }
+  updateSimUI();
+});
+
+document.getElementById('evGapFail').addEventListener('click', () => {
+  if (sim.mode !== 'gap') {
+    addSimLog('請先進入 mode = "gap" 再模擬間奏無聲降級。');
+    return;
+  }
+  sim.mode = 'fallback';
+  addSimLog('⚠️ 3s _gap_check 偵測無聲或錯誤 → 執行 _transition_bgm_fallback()，清除快取並由 BGM 補位 5 秒。');
+  updateSimUI();
+});
+
+document.getElementById('evAudioLost').addEventListener('click', () => {
+  if (sim.mode !== 'song') {
+    addSimLog('請先點歌進入 mode = "song" 再模擬音軌遺失。');
+    return;
+  }
+  addSimLog(`🔧 _song_health_check 偵測 audio_get_track()==-1 → _forget_stream() 並於當前秒數熱重載「${sim.currentSong}」。`);
+});
+
+document.getElementById('simResetBtn').addEventListener('click', () => {
+  sim.mode = 'bg';
+  sim.orderedOnce = false;
+  sim.queue = [];
+  sim.currentSong = null;
+  sim.gapReady = false;
+  document.getElementById('simLog').innerHTML = '';
+  addSimLog('系統啟動完成：載入 BGM 播放清單並顯示「請點歌」。');
+  updateSimUI();
+});
+
+addSimLog('系統啟動完成：載入 BGM 播放清單並顯示「請點歌」。');
+updateSimUI();
+
+// ==================== TAB 3: INTERACTIVE DATA FLOWS ====================
+const FLOWS = [
+  {
+    id: "search",
+    label: "① 搜尋與點歌流程",
+    steps: [
+      {
+        title: "輸入關鍵字",
+        actor: "UI · search_entry",
+        short: "使用者輸入歌名並按 Enter 或 Search",
+        desc: "停用搜尋按鈕防止重複請求，更新狀態列為 Searching，並啟動背景 Daemon Thread 執行搜尋。",
+        tags: ["Main Thread", "_on_search()", "search_btn=DISABLED"],
+        payload: `query = "晴天"\n# 實際送出給 yt-dlp：\n"ytsearch10:晴天 karaoke"`
+      },
+      {
+        title: "yt-dlp 扁平搜尋",
+        actor: "Daemon · ktv_media.py",
+        short: "呼叫 search_youtube() 抓取前 10 筆",
+        desc: "使用 extract_flat=True 僅取中繼資料（不解析實際串流，速度極快），並透過 clean_title() 去除 KTV / 伴唱字樣。",
+        tags: ["Daemon Thread", "extract_flat: True", "clean_title()"],
+        payload: `[\n  {\n    "title": "周杰倫 Jay Chou 《晴天》",\n    "url": "https://www.youtube.com/watch?v=KK6rwuGB0Ic",\n    "duration": 319.0,\n    "channel": "Jwee Karaoke Music"\n  }, ...\n]`
+      },
+      {
+        title: "渲染搜尋結果",
+        actor: "UI · results_tree",
+        short: "root.after(0) 回到主執行緒更新列表",
+        desc: "將結果存入 self.search_results，清空並填入 Treeview，恢復搜尋按鈕可用狀態。",
+        tags: ["_show_search_results()", "Treeview"],
+        payload: `results_tree.insert("", tk.END, text=r["title"], values=("5:19",))`
+      },
+      {
+        title: "點歌入列與觸發",
+        actor: "Core · _enqueue()",
+        short: "加入 self.queue 並依目前模式決定動作",
+        desc: "設定 _song_ordered=True、更新佇列畫面。若目前是 bg 模式則立刻觸發 _play_next()；若在 gap 模式則同步更新「下一首」字幕。",
+        tags: ["self.queue.append()", "_play_next()", "mode check"],
+        payload: `if self.mode == "bg":\n    self._play_next()  # BGM 維持播放直到新歌串流就緒\nelif self.mode == "gap":\n    self._set_bgm_overlay(f"下一首: {self.queue[0]['title']}")`
+      }
+    ]
+  },
+  {
+    id: "stream",
+    label: "② 串流解析與 403 探測",
+    steps: [
+      {
+        title: "查詢 30 分鐘快取",
+        actor: "Core · _get_stream()",
+        short: "檢查 _stream_cache TTL (1800s)",
+        desc: "若 URL 存在於快取且未超過 STREAM_CACHE_TTL_S，直接回傳 (video_url, audio_url, title)；若先前發生 403 則已由 _forget_stream() 清除。",
+        tags: ["_stream_cache", "TTL=1800s", "Cache Hit/Miss"],
+        payload: `hit = self._stream_cache.get(url)\nif hit and time.time() - hit[0] < 1800:\n    return hit[1]`
+      },
+      {
+        title: "12 組 Client 降級迴圈",
+        actor: "Media · extract_stream()",
+        short: "依序嘗試 web_safari / tv / mweb / web / ...",
+        desc: "前 8 組優先要求合併影音 H.264 (avc1 <= 720p, acodec!=none)，後 4 組降級為分離視訊+音訊（bv* + ba），避開 VISIONOS 403 陷阱。",
+        tags: ["YT_CLIENT_ATTEMPTS (12)", "H.264 avc1", "Combined → Split"],
+        payload: `YT_CLIENT_ATTEMPTS = [\n  (["web_safari"], FORMAT_SELECTOR),\n  (["tv"], FORMAT_SELECTOR),\n  ...\n  (["web"], FORMAT_SELECTOR_SPLIT),\n  (None, FORMAT_SELECTOR)\n]`
+      },
+      {
+        title: "64KB Range 實測探測",
+        actor: "Media · _url_opens()",
+        short: "以 VLC User-Agent 實測是否回 200/206",
+        desc: "使用開放式 Range: bytes=0- 並實際讀取 65536 bytes，過濾掉「只接受小範圍探測、但 VLC 無界請求會 403」的假陽性連結。",
+        tags: ["Range: bytes=0-", "VLC/3.0.20 UA", "64KB Verify"],
+        payload: `req = Request(url, headers={\n  "Range": "bytes=0-",\n  "User-Agent": "VLC/3.0.20 LibVLC/3.0.20"\n})\nreturn resp.status in (200, 206) and bool(resp.read(65536))`
+      },
+      {
+        title: "載入 VLC Media",
+        actor: "Engine · _load_media()",
+        short: "設定緩衝、UA、input-slave 與 HWND",
+        desc: "建立 VLC Media 物件，附加 :network-caching=2000、:http-user-agent 與（若為分離串流）:input-slave，綁定 surface HWND 並開始播放。",
+        tags: [":network-caching=2000", ":input-slave", "_assert_audio()"],
+        payload: `media = instance.media_new(video_url)\nmedia.add_option(":network-caching=2000")\nif audio_url:\n    media.add_option(f":input-slave={audio_url}")\nplayer.set_hwnd(surface.winfo_id())\nplayer.play()`
+      }
+    ]
+  },
+  {
+    id: "bgm",
+    label: "③ BGM 洗牌袋與斷點續播",
+    steps: [
+      {
+        title: "合併清單與個人單曲池",
+        actor: "Core · _set_bgm_list()",
+        short: "YouTube 清單 (L1..Ln) + 收藏/歷史 (S1..Sm)",
+        desc: "啟動 500ms 後抓取 BGM_LIST_URL 播放清單，並將 BGM_SINGLES、favorites 與 history 去重後併入同一個洗牌池。",
+        tags: ["playlist_tracks()", "karaoke_data.json", "L1..Ln + S1..Sm"],
+        payload: `pool = [L1, L2, ..., Ln] + [S1, S2, ..., Sm]\n# 跳過 [Private video] 與 [Deleted video]`
+      },
+      {
+        title: "無重複洗牌與預取",
+        actor: "Core · _pick_bgm()",
+        short: "Shuffle-Bag 確保每首播完一輪才重複",
+        desc: "洗牌袋抽空時重新 random.sample()，並交換尾端避免跨輪連續播到同一首；同時背景 _prefetch() 下一首 _bgm_upcoming。",
+        tags: ["_bgm_bag", "_bgm_upcoming", "_prefetch()"],
+        payload: `self._bgm_track = self._pick_bgm()\nself._bgm_upcoming = self._pick_bgm()\nself._prefetch(self._bgm_upcoming["url"])`
+      },
+      {
+        title: "點歌時原點暫停",
+        actor: "Core · _bgm_suspend()",
+        short: "記錄 (url, pos_s) 並呼叫 set_pause(1)",
+        desc: "當使用者點播的歌曲準備播放時，不停止 bgm_player，只記錄目前毫秒位置並暫停，保留解碼與緩衝狀態。",
+        tags: ["_bgm_saved=(url, pos_s)", "set_pause(1)"],
+        payload: `pos_ms = self.bgm_player.get_time()\nself._bgm_saved = (track["url"], pos_ms / 1000.0)\nself.bgm_player.set_pause(1)`
+      },
+      {
+        title: "佇列清空原點續播",
+        actor: "Core · _bgm_resume()",
+        short: "解除暫停 + 4 秒防卡死存活檢查",
+        desc: "呼叫 set_pause(0) 立即從原秒數繼續；4 秒後執行 _bgm_check_alive()，若長暫停導致串流斷線則自動帶入 pos_s 重新解析續播。",
+        tags: ["set_pause(0)", "_bgm_check_alive(4s)", "_bgm_reload_from_saved()"],
+        payload: `if stalled or state in (Error, Ended, Stopped):\n    self._bgm_reload_from_saved(pos_before / 1000.0)`
+      }
+    ]
+  },
+  {
+    id: "gap",
+    label: "④ 間奏預載與失敗降級",
+    steps: [
+      {
+        title: "播歌時背景預載",
+        actor: "Daemon · _prepare_gap_clip()",
+        short: "僅在 mode=='song' 時萃取間奏並取隨機 10s",
+        desc: "避開影片開頭 5s 與結尾 15s 隨機挑選起點，確保啟動閒置時絕不預載干擾 BGM。",
+        tags: ["mode == 'song'", "skip start 5s / end 15s", "random_length=10"],
+        payload: `lo = 5\nhi = max(lo, duration - 15 - 10)\nstart = random.uniform(lo, hi)`
+      },
+      {
+        title: "靜音停車待命 (Parked)",
+        actor: "Engine · _load_gap_clip()",
+        short: "靜音播放 800ms 後暫停 + 每 2s 巡檢",
+        desc: "以 mute=True、vol=0 啟動 gap_player 預熱緩衝，800ms 後暫停待命，每 2 秒由 _gap_watch_parked() 確認未異常中斷。",
+        tags: ["gap_instance 獨立音訊", "mute=True, vol=0", "2s 巡檢"],
+        payload: `gap_player.audio_set_mute(True)\ngap_player.audio_set_volume(0)\ngap_player.play()\nroot.after(800, self._pause_gap_preload)`
+      },
+      {
+        title: "切歌瞬間無縫上屏",
+        actor: "Core · _start_gap_clip()",
+        short: "tkraise(gap_surface) + 顯示「下一首」",
+        desc: "將 gap_surface 置頂並解除靜音與暫停，設定 10 秒結束計時器與 12.5 秒安全逾時，以及 3 秒無聲偵測。",
+        tags: ["下一首: <title>", "10s timer", "3s _gap_check"],
+        payload: `gap_surface.tkraise()\ncaption_label.lift()\ngap_player.audio_set_mute(False)\ngap_player.play()`
+      },
+      {
+        title: "異常時 BGM 5s 降級",
+        actor: "Fallback · _transition_bgm_fallback()",
+        short: "預載失敗或 3s 無聲 → 切換 BGM 補位 5 秒",
+        desc: "立即停止 gap_player 並清除該間奏快取，改由 bgm_player 搭配相同的「下一首」字幕播放 5000ms 後自動進下一首歌。",
+        tags: ["SONG_TRANSITION_MS=5000", "Zero Dead Air"],
+        payload: `self.gap_player.stop()\nself._bgm_resume()\nself._show_over_bgm(self._bgm_overlay_text)\nself.gap_timer = root.after(5000, self._finish_song_transition)`
+      }
+    ]
+  },
+  {
+    id: "health",
+    label: "⑤ 歌曲健康監控與自癒",
+    steps: [
+      {
+        title: "啟動 2 秒週期巡檢",
+        actor: "Watchdog · _song_health_check()",
+        short: "播歌期間每 2000ms 執行一次檢查",
+        desc: "若使用者主動暫停（State.Paused）則直接跳過不計入異常；同時檢查音量/靜音是否意外漂移並即時修正。",
+        tags: ["2000ms interval", "User Pause Safe", "Volume Drift Fix"],
+        payload: `if player.audio_get_mute() or player.audio_get_volume() != vol:\n    self._assert_audio(player)`
+      },
+      {
+        title: "偵測失聲或畫面卡頓",
+        actor: "Watchdog · Stall & No-Audio",
+        short: "連續 2 次無音軌 或 連續 3 次進度停滯",
+        desc: "分離串流（input-slave）常發生視訊正常但音軌 403 消失（audio_get_track()==-1）。滿 6 秒後連續 2 次偵測無音軌即觸發自癒。",
+        tags: ["audio_get_track() == -1", "_health_stall >= 3"],
+        payload: `if song["_health_no_audio"] >= 2 or song["_health_stall"] >= 3:\n    self._reload_song_audio(song, max(pos, 0) / 1000.0)`
+      },
+      {
+        title: "清除快取並熱重載",
+        actor: "Recovery · _reload_song_audio()",
+        short: "作廢舊網址、重新萃取並從 pos_s 續播",
+        desc: "呼叫 _forget_stream() 強制重新抓取新串流網址，並帶入 start=pos_s 讓使用者從原本唱到的秒數接續，不會重寫歷史紀錄。",
+        tags: ["_forget_stream()", "max 2 reloads", "start=pos_s"],
+        payload: `self._forget_stream(song["url"])\n# 背景重抓新串流後：\nself._start_vlc_playback(video_url, song, audio_url, start=pos_s)`
+      },
+      {
+        title: "達上限則跳過保底",
+        actor: "Recovery · _playback_error()",
+        short: "超過重試上限時自動進入過場切下一首",
+        desc: "避免單一壞歌卡死整場 KTV：超過 2 次音軌重載或 SONG_RETRIES (2) 次錯誤後，記錄狀態並呼叫 _begin_song_transition()。",
+        tags: ["SONG_RETRIES=2", "Exponential Backoff", "Auto Skip"],
+        payload: `self._status(f"Error playing '{song['title']}': {msg}")\nself.current_song = None\nself._begin_song_transition()`
+      }
+    ]
+  }
+];
+
+let currentFlowIdx = 0;
+let currentStepIdx = 0;
+let flowTimer = null;
+
+function renderFlowSelector() {
+  const wrap = document.getElementById('flowSelector');
+  wrap.innerHTML = FLOWS.map((f, i) =>
+    `<button class="btn ${i === currentFlowIdx ? 'active-filter' : ''}" data-fi="${i}">${f.label}</button>`
+  ).join('');
+  wrap.querySelectorAll('button').forEach(b => {
+    b.addEventListener('click', () => {
+      stopAutoPlay();
+      currentFlowIdx = Number(b.dataset.fi);
+      currentStepIdx = 0;
+      renderFlowSelector();
+      renderFlowSteps();
+    });
+  });
+}
+
+function renderFlowSteps() {
+  const flow = FLOWS[currentFlowIdx];
+  const track = document.getElementById('flowTrack');
+  track.innerHTML = flow.steps.map((s, i) => `
+    <div class="flow-step ${i === currentStepIdx ? 'active' : i < currentStepIdx ? 'done' : ''}" data-si="${i}">
+      <div class="flow-num">${i + 1}</div>
+      <div class="actor">${s.actor}</div>
+      <h4>${s.title}</h4>
+      <p>${s.short}</p>
+    </div>
+  `).join('');
+  track.querySelectorAll('.flow-step').forEach(el => {
+    el.addEventListener('click', () => {
+      stopAutoPlay();
+      currentStepIdx = Number(el.dataset.si);
+      renderFlowSteps();
+    });
+  });
+
+  const step = flow.steps[currentStepIdx];
+  document.getElementById('flowDetailTitle').textContent = `Step ${currentStepIdx + 1} · ${step.title}`;
+  document.getElementById('flowDetailDesc').textContent = step.desc;
+  document.getElementById('flowDetailTags').innerHTML = step.tags.map(t => `<span class="chip">${t}</span>`).join('');
+  document.getElementById('flowDetailPayload').textContent = step.payload;
+}
+
+function stopAutoPlay() {
+  if (flowTimer) {
+    clearInterval(flowTimer);
+    flowTimer = null;
+    document.getElementById('flowPlay').textContent = '▶ 自動播放';
+  }
+}
+
+document.getElementById('flowPrev').addEventListener('click', () => {
+  stopAutoPlay();
+  const len = FLOWS[currentFlowIdx].steps.length;
+  currentStepIdx = (currentStepIdx - 1 + len) % len;
+  renderFlowSteps();
+});
+
+document.getElementById('flowNext').addEventListener('click', () => {
+  stopAutoPlay();
+  const len = FLOWS[currentFlowIdx].steps.length;
+  currentStepIdx = (currentStepIdx + 1) % len;
+  renderFlowSteps();
+});
+
+document.getElementById('flowPlay').addEventListener('click', () => {
+  if (flowTimer) {
+    stopAutoPlay();
+    return;
+  }
+  document.getElementById('flowPlay').textContent = '⏸ 暫停播放';
+  flowTimer = setInterval(() => {
+    const len = FLOWS[currentFlowIdx].steps.length;
+    currentStepIdx = (currentStepIdx + 1) % len;
+    renderFlowSteps();
+  }, 2400);
+});
+
+renderFlowSelector();
+renderFlowSteps();
+
+// ==================== TAB 5: CONFIG TABLE ====================
+const CONFIG_ROWS = [
+  ["BGM_LIST_URL", "YouTube Playlist URL", "背景音樂預設播放清單，載入後標記為 L1, L2... 進入洗牌袋。"],
+  ["BGM_SINGLES", "[]", "可選的手動指定背景單曲 URL；若為空則自動採用 favorites + history。"],
+  ["BGM_MAX_FAILURES", "6", "BGM 連續播放失敗上限，達標後停止背景音樂避免無限重試。"],
+  ["BGM_RESUME_MIN_LEFT_S", "5", "續播時若該首剩餘秒數少於 5 秒，直接跳下一首 BGM。"],
+  ["GAP_CLIPS / GAP_SECONDS", "1 支 YT 影片 / 10s", "歌曲間奏過場影片來源與隨機擷取長度。"],
+  ["GAP_RANDOM_SKIP_START / END", "5s / 15s", "隨機挑選間奏片段時避開片頭與片尾，防止選到黑幕或片尾字幕。"],
+  ["SONG_TRANSITION_MS", "5000 ms", "間奏失敗時改用 BGM 降級補位的過場長度。"],
+  ["GAP_HEALTH_CHECK_MS", "2000 ms", "間奏影片靜音待命期間的健康巡檢週期。"],
+  ["NETWORK_CACHING_MS", "2000 ms", "VLC 串流預讀緩衝時間（同時套用於主歌、BGM 與間奏）。"],
+  ["STREAM_CACHE_TTL_S", "1800 s (30m)", "已解析 YouTube 串流 URL 的記憶體快取存活時間；遇 403 立即作廢。"],
+  ["SONG_RETRIES / DELAY", "2 次 / 1500 ms", "主歌播放失敗的指數退避重試次數與初始延遲。"],
+  ["HISTORY_MAX", "100", "karaoke_data.json 保留的最近播放歷史筆數上限。"],
+  ["YT_CLIENT_ATTEMPTS", "12 組 (client, fmt)", "先試 8 組 H.264 影音合一客戶端，再退回 4 組分離視訊+音訊串流。"],
+  ["VLC_ARGS", "--avcodec-hw=none 等", "關閉硬體解碼以支援三 VLC 實例並存，並隱藏 VLC 標題列與 Xlib。"],
+  ["clean_title(title)", "Regex 清洗函式", "全域移除歌名中的 KTV、karaoke、伴唱(版) 與殘留空括號。"]
+];
+
+function renderConfigTable(filter = "") {
+  const q = filter.trim().toLowerCase();
+  const tbody = document.querySelector('#cfgTable tbody');
+  tbody.innerHTML = CONFIG_ROWS
+    .filter(r => !q || r.some(cell => cell.toLowerCase().includes(q)))
+    .map(r => `<tr><td><code>${r[0]}</code></td><td><code>${r[1]}</code></td><td>${r[2]}</td></tr>`)
+    .join('');
+}
+
+document.getElementById('cfgSearch').addEventListener('input', e => renderConfigTable(e.target.value));
+renderConfigTable();
+</script>
+</body>
+</html>
