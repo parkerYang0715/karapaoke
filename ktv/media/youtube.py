@@ -5,6 +5,9 @@ off the Tkinter UI thread.
 """
 
 import logging
+import os
+import re
+import shutil
 import time
 import urllib.request
 
@@ -41,6 +44,40 @@ _QUIET = {
     "logger": _SilentLogger(),
     "ignoreerrors": False,
 }
+
+
+_YT_URL_RE = re.compile(
+    r"^(?:https?://)?(?:www\.|m\.|music\.)?"
+    r"(?:youtube\.com/(?:watch\?[^\s]*v=|shorts/|live/)|youtu\.be/)([A-Za-z0-9_-]{11})"
+)
+
+
+def is_youtube_url(text: str) -> bool:
+    """Return True if text looks like a YouTube video URL."""
+    return bool(_YT_URL_RE.match((text or "").strip()))
+
+
+def normalize_youtube_url(url: str) -> str:
+    """Strip radio/playlist params and return canonical watch?v=<id> URL."""
+    m = _YT_URL_RE.match((url or "").strip())
+    if m:
+        return f"https://www.youtube.com/watch?v={m.group(1)}"
+    return (url or "").strip()
+
+
+def fetch_url_info(url: str) -> dict:
+    """Fetch metadata for a single YouTube URL: {title, url, duration, channel}."""
+    clean_url = normalize_youtube_url(url)
+    with yt_dlp.YoutubeDL({**_QUIET, "extract_flat": True, "noplaylist": True}) as ydl:
+        info = ydl.extract_info(clean_url, download=False)
+    if not info:
+        raise RuntimeError("Could not read YouTube video info")
+    return {
+        "title": clean_title(info.get("title", "Unknown")),
+        "url": clean_url,
+        "duration": info.get("duration"),
+        "channel": info.get("channel") or info.get("uploader") or "",
+    }
 
 
 def search_youtube(query: str, count: int = 10) -> list[dict]:
@@ -171,6 +208,46 @@ def extract_stream(url: str) -> tuple[str, str | None, str]:
             return video_url, audio_url, info.get("title") or "Background music"
         last_exc = RuntimeError(f"Stream URL rejected (403?) via {clients}")
     raise RuntimeError(f"Could not extract a playable stream URL: {last_exc}")
+
+
+def download_song(url: str, dest_dir: str, file_stem: str) -> str:
+    """Download a YouTube video (<=720p H.264 + AAC) into dest_dir and return its path."""
+    t0 = time.monotonic()
+    has_ffmpeg = bool(shutil.which("ffmpeg"))
+    opts = {
+        **_QUIET,
+        "noplaylist": True,
+        "outtmpl": os.path.join(dest_dir, f"{file_stem}.%(ext)s"),
+        "http_headers": {"User-Agent": cfg.VLC_USER_AGENT},
+    }
+    if has_ffmpeg:
+        opts["format"] = (
+            "bv*[height<=720][vcodec^=avc1]+ba[ext=m4a]/"
+            "bv*[height<=720]+ba/b[ext=mp4][height<=720]/b[height<=720]"
+        )
+        opts["merge_output_format"] = "mp4"
+    else:
+        opts["format"] = (
+            "best[ext=mp4][height<=720][acodec!=none]/"
+            "best[height<=720][acodec!=none]/best"
+        )
+
+    with yt_dlp.YoutubeDL(opts) as ydl:
+        info = ydl.extract_info(url, download=True)
+        path = ydl.prepare_filename(info)
+
+    if has_ffmpeg:
+        mp4_path = os.path.splitext(path)[0] + ".mp4"
+        if os.path.isfile(mp4_path):
+            path = mp4_path
+
+    if not os.path.isfile(path):
+        raise RuntimeError(f"Downloaded file not found: {path}")
+
+    elapsed_ms = int((time.monotonic() - t0) * 1000)
+    size_mb = os.path.getsize(path) / (1024 * 1024)
+    _log.info("download_song OK in %dms (%.1f MB) -> %s", elapsed_ms, size_mb, os.path.basename(path))
+    return path
 
 
 def video_duration(url: str) -> float:

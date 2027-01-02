@@ -1,9 +1,12 @@
 """Main KaraokeApp composition and application bootstrap (single VLC engine)."""
 
+import atexit
 import logging
 import os
 import queue
+import shutil
 import sys
+import tempfile
 import threading
 import tkinter as tk
 from tkinter import messagebox
@@ -11,6 +14,7 @@ from tkinter import messagebox
 import ktv_settings as cfg
 from ktv.media import load_vlc
 from ktv.playback import BgmMixin, GapMixin, SongMixin, StreamMixin
+from ktv.remote import RemoteServerMixin
 from ktv.storage import PersistenceMixin
 from ktv.ui import ActionsMixin, ControlsMixin, LayoutMixin
 
@@ -34,6 +38,7 @@ class KaraokeApp(
     BgmMixin,
     GapMixin,
     SongMixin,
+    RemoteServerMixin,
 ):
     """Desktop YouTube Karaoke Player with a single VLC instance/player and queue prefetch."""
 
@@ -42,7 +47,7 @@ class KaraokeApp(
         self.root = root
         self.root.title("Karaoke Player")
         self.root.geometry("1200x700")
-        self.root.minsize(900, 500)
+        self.root.minsize(720, 460)
 
         # Playback & UI state
         self.queue: list[dict] = []
@@ -88,6 +93,11 @@ class KaraokeApp(
         self._stream_inflight: dict = {}  # url -> extraction in progress
         self._stream_gen: dict = {}  # url -> invalidation generation
         self._stream_failed: dict = {}  # url -> last failure time
+        self._file_cache: dict[str, str] = {}
+        self._downloading: set[str] = set()
+        self._pending_delete: list[str] = []
+        self._cache_dir = tempfile.mkdtemp(prefix="karapaoke_cache_")
+        atexit.register(self._cleanup_cache_dir)
         self._play_token = 0
         self._media_active = False
         self._song_health_timer = None
@@ -142,7 +152,25 @@ class KaraokeApp(
         self.root.update()
         self._bind_surfaces()
         self._set_caption(cfg.START_MESSAGE)
+        self.root.protocol("WM_DELETE_WINDOW", self._on_close)
+        self._start_remote_server()
         self.root.after(50, self._startup_bgm)
+
+    def _on_close(self):
+        self._media_active = False
+        self._play_token += 1
+        self._stop_remote_server()
+        try:
+            self.player.stop()
+        except Exception:
+            pass
+        self._cleanup_cache_dir()
+        self.root.destroy()
+
+    def _cleanup_cache_dir(self):
+        cache_dir = getattr(self, "_cache_dir", None)
+        if cache_dir and os.path.isdir(cache_dir):
+            shutil.rmtree(cache_dir, ignore_errors=True)
 
     def _init_logger(self):
         log_path = os.path.join(
