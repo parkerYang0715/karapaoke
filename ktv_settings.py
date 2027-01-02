@@ -102,10 +102,9 @@ YT_CLIENT_ATTEMPTS = [
     (None, FORMAT_SELECTOR),
 ]
 VLC_USER_AGENT = "VLC/3.0.20 LibVLC/3.0.20"
-# --avcodec-hw=none: software decoding; several players at once can
-# exhaust D3D11VA (hardware acceleration picture allocation failed).
-# 720p H.264 software decode is cheap. No --volume (removed in VLC 3).
-VLC_ARGS = ["--no-xlib", "--no-video-title-show", "--avcodec-hw=none",
+# Single VLC instance/player allows hardware decoding; add
+# "--avcodec-hw=none" here if a GPU driver has video decode issues.
+VLC_ARGS = ["--no-xlib", "--no-video-title-show",
             f"--network-caching={NETWORK_CACHING_MS}"]
 VLC_OPTIONS = VLC_ARGS
 

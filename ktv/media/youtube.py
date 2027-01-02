@@ -1,11 +1,9 @@
-"""Karaoke Player media helpers — finding VLC and talking to YouTube (yt-dlp).
+"""YouTube search, H.264 stream extraction, Range probing, and playlist helpers.
 
-Every YouTube function here does network work and must run off the
-UI thread (karaoke.py wraps them in daemon threads).
+Every function here performs network I/O via yt-dlp / urllib and must be called
+off the Tkinter UI thread.
 """
 
-import os
-import struct
 import urllib.request
 
 import yt_dlp
@@ -14,70 +12,30 @@ import ktv_settings as cfg
 from ktv_settings import clean_title
 
 
-# ── VLC ───────────────────────────────────────────────────────────────
-
-def _setup_vlc_path():
-    """Locate VLC and handle 32-bit Python / 64-bit VLC mismatch."""
-    python_bits = struct.calcsize("P") * 8  # 32 or 64
-
-    candidates = []
-    program_files = os.environ.get("ProgramFiles", r"C:\Program Files")
-    program_files_x86 = os.environ.get("ProgramFiles(x86)", r"C:\Program Files (x86)")
-    if python_bits == 64:
-        candidates += [os.path.join(program_files, "VideoLAN", "VLC"),
-                       os.path.join(program_files_x86, "VideoLAN", "VLC")]
-    else:
-        candidates += [os.path.join(program_files_x86, "VideoLAN", "VLC"),
-                       os.path.join(program_files, "VideoLAN", "VLC")]
-
-    for path in candidates:
-        dll = os.path.join(path, "libvlc.dll")
-        if os.path.isfile(dll):
-            os.environ["PYTHON_VLC_MODULE_PATH"] = path
-            os.environ["PYTHON_VLC_LIB_PATH"] = dll
-            if hasattr(os, "add_dll_directory"):
-                os.add_dll_directory(path)
-            return path
-    return None
-
-
-vlc_path = _setup_vlc_path()
-VLC_ERROR = None  # message to show if VLC could not be loaded (then vlc is None)
-try:
-    import vlc
-except (FileNotFoundError, OSError, NotImplementedError, ImportError) as exc:
-    vlc = None
-    _bits = struct.calcsize("P") * 8
-    VLC_ERROR = (
-        f"Could not load VLC.\n\n"
-        f"Your Python is {_bits}-bit but VLC may be missing or a different architecture.\n"
-        f"Please install the {_bits}-bit version of VLC, or install "
-        f"{'64' if _bits == 32 else '32'}-bit Python to match your VLC.\n\n"
-        f"VLC download: https://www.videolan.org/vlc/\n\n"
-        f"Error: {exc}"
-    )
-
-
-def load_vlc():
-    """Return the python-vlc module, or raise RuntimeError(VLC_ERROR)."""
-    if vlc is None:
-        raise RuntimeError(VLC_ERROR)
-    return vlc
-
-
-# ── YouTube (yt-dlp) ──────────────────────────────────────────────────
-
 class _SilentLogger:
     """Swallow yt-dlp console noise (DRM / format-unavailable during
     client attempts is an expected, handled failure)."""
-    def debug(self, msg): pass
-    def info(self, msg): pass
-    def warning(self, msg): pass
-    def error(self, msg): pass
+
+    def debug(self, msg):
+        pass
+
+    def info(self, msg):
+        pass
+
+    def warning(self, msg):
+        pass
+
+    def error(self, msg):
+        pass
 
 
-_QUIET = {"quiet": True, "no_warnings": True, "skip_download": True,
-          "logger": _SilentLogger(), "ignoreerrors": False}
+_QUIET = {
+    "quiet": True,
+    "no_warnings": True,
+    "skip_download": True,
+    "logger": _SilentLogger(),
+    "ignoreerrors": False,
+}
 
 
 def search_youtube(query: str, count: int = 10) -> list[dict]:
@@ -89,7 +47,9 @@ def search_youtube(query: str, count: int = 10) -> list[dict]:
         if e:
             results.append({
                 "title": clean_title(e.get("title", "Unknown")),
-                "url": e.get("url") or e.get("webpage_url") or f"https://www.youtube.com/watch?v={e.get('id')}",
+                "url": e.get("url")
+                or e.get("webpage_url")
+                or f"https://www.youtube.com/watch?v={e.get('id')}",
                 "duration": e.get("duration"),
                 "channel": e.get("channel") or e.get("uploader") or "",
             })
@@ -108,8 +68,12 @@ def _url_opens(url: str) -> bool:
     # bytes=0-1023 probe passes android_vr itag-18 URLs that then
     # 403 on VLC's unbounded GET (verified 2026-12-31).
     req = urllib.request.Request(
-        url, headers={"Range": "bytes=0-",
-                      "User-Agent": cfg.VLC_USER_AGENT})
+        url,
+        headers={
+            "Range": "bytes=0-",
+            "User-Agent": cfg.VLC_USER_AGENT,
+        },
+    )
     try:
         with urllib.request.urlopen(req, timeout=10) as resp:
             return resp.status in (200, 206) and bool(resp.read(65536))
@@ -120,10 +84,9 @@ def _url_opens(url: str) -> bool:
 def extract_stream(url: str) -> tuple[str, str | None, str]:
     """Return (video_url, audio_url, title) to play a YouTube video; audio_url is None for a combined stream.
 
-    Layered on the photo format preference (H.264 bv*<=720 + ba):
-    tries cfg.YT_CLIENT_ATTEMPTS in order — combined audio+video
-    clients first, avoiding VISIONOS URLs that 403 in VLC — and
-    validates each candidate URL before returning it.
+    Tries cfg.YT_CLIENT_ATTEMPTS in order — combined H.264 audio+video
+    clients first, avoiding VISIONOS URLs that 403 in VLC — and validates
+    each candidate URL before returning it.
     """
     last_exc = None
     for clients, fmt in cfg.YT_CLIENT_ATTEMPTS:
@@ -152,8 +115,7 @@ def extract_stream(url: str) -> tuple[str, str | None, str]:
         else:
             video_url = info.get("url")
 
-        if video_url and _url_opens(video_url) and \
-                (not audio_url or _url_opens(audio_url)):
+        if video_url and _url_opens(video_url) and (not audio_url or _url_opens(audio_url)):
             return video_url, audio_url, info.get("title") or "Background music"
         last_exc = RuntimeError(f"Stream URL rejected (403?) via {clients}")
     raise RuntimeError(f"Could not extract a playable stream URL: {last_exc}")
@@ -175,7 +137,9 @@ def playlist_tracks(url: str, limit: int | None = None) -> list[dict]:
         title = (e or {}).get("title") or ""
         if not e or not e.get("id") or title in ("[Private video]", "[Deleted video]"):
             continue
-        tracks.append({"label": f"L{n}",
-                       "url": f"https://www.youtube.com/watch?v={e['id']}",
-                       "title": title})
+        tracks.append({
+            "label": f"L{n}",
+            "url": f"https://www.youtube.com/watch?v={e['id']}",
+            "title": title,
+        })
     return tracks
