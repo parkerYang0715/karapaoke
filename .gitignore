@@ -10,5 +10,6 @@ build/
 dist/
 *.spec
 
-# Runtime logs
+# Runtime logs & local user data
 *.log
+karaoke_data.json
