@@ -4,16 +4,14 @@ A desktop karaoke system that uses YouTube as the video source. Search for karao
 
 ## Prerequisites
 
-On Windows, install both from PowerShell with winget, then **close and
-reopen PowerShell** so the new commands are on your PATH:
+On Windows, install **uv** (which automatically manages Python 3.12 and dependencies) and **VLC Media Player (64-bit)** from PowerShell with winget, then **close and reopen PowerShell** so the new commands are on your PATH:
 
 ```powershell
-winget install -e --id Python.Python.3.12 --accept-source-agreements --accept-package-agreements
+winget install -e --id astral-sh.uv --accept-source-agreements --accept-package-agreements
 winget install -e --id VideoLAN.VLC --accept-source-agreements --accept-package-agreements
 ```
 
-1. **Python 3.10+** (64-bit recommended) — manual download fallback:
-   https://www.python.org/downloads/
+1. **uv** — manual install fallback: https://docs.astral.sh/uv/getting-started/installation/
 2. **VLC Media Player (64-bit)** — manual download fallback:
    https://www.videolan.org/vlc/
    - Make sure VLC architecture matches your Python (both 64-bit or both
@@ -50,16 +48,16 @@ cd karapaoke\karapaoke-main
 
 ## Setup
 
-From inside the project folder (the one containing `karaoke.py`):
+From inside the project folder (the one containing `pyproject.toml`):
 
 ```powershell
-pip install -r requirements.txt
+uv sync
 ```
 
 ## Usage
 
 ```powershell
-py karaoke.py
+uv run karaoke.py
 ```
 
 1. Type a song name in the search box and press **Enter** (or click **Search**).
@@ -128,12 +126,14 @@ karapaoke/
 │       ├── bgm.py              # BGM shuffle-bag, saved-position resume, retries
 │       ├── gap.py              # Gap URL prefetch, 10s intermission, BGM fallback
 │       └── song.py             # Queued song playback, 2s audio/stall watchdog
-├── build_exe.ps1               # Windows PyInstaller packaging script
+├── build_exe.ps1               # Windows PyInstaller packaging script (uses uv)
 ├── build_exe.bat               # Double-click launcher for build_exe.ps1
 ├── docs/
 │   └── architecture.html       # Interactive architecture & data-flow diagram
 ├── karaoke_data.json           # Auto-created — history & favorites
-├── requirements.txt            # yt-dlp, python-vlc
+├── pyproject.toml              # Project metadata & dependencies (uv)
+├── uv.lock                     # Locked dependency versions (uv)
+├── .python-version             # Pinned Python version (3.12)
 └── README.md                   # This file
 ```
 
@@ -141,7 +141,7 @@ karapaoke/
 
 ## Packaging (Windows `.exe`)
 
-You can package the app into a standalone Windows executable using the included PyInstaller scripts (`build_exe.ps1` / `build_exe.bat`). The script automatically checks your Python installation and installs `requirements.txt` + `pyinstaller`.
+You can package the app into a standalone Windows executable using the included PyInstaller scripts (`build_exe.ps1` / `build_exe.bat`). The script uses `uv sync --group build` and `uv run --group build pyinstaller` to manage the environment automatically.
 
 ### Option 1 — Single-file `.exe` (default)
 

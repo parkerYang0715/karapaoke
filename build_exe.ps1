@@ -1,11 +1,12 @@
 <#
 .SYNOPSIS
-    Package Karapaoke into a Windows executable (.exe) using PyInstaller.
+    Package Karapaoke into a Windows executable (.exe) using uv + PyInstaller.
 
 .DESCRIPTION
     Builds KaraokePlayer.exe from karaoke.py, ktv/, and ktv_settings.py.
-    Automatically checks Python, installs requirements + PyInstaller if missing,
-    and optionally bundles local VLC binaries so target PCs don't need VLC installed.
+    Uses uv to manage the Python environment and dependencies (pyproject.toml /
+    uv.lock, including the 'build' dependency group for PyInstaller), and
+    optionally bundles local VLC binaries so target PCs don't need VLC installed.
 
 .PARAMETER OneDir
     Build a folder distribution (dist\KaraokePlayer\KaraokePlayer.exe) instead of a
@@ -47,45 +48,34 @@ $AppName = "KaraokePlayer"
 $EntryScript = Join-Path $ProjectDir "karaoke.py"
 
 Write-Host "========================================" -ForegroundColor Cyan
-Write-Host "  Karapaoke Windows .exe Builder" -ForegroundColor Cyan
+Write-Host "  Karapaoke Windows .exe Builder (uv)" -ForegroundColor Cyan
 Write-Host "========================================" -ForegroundColor Cyan
 
-# 1. Locate Python
-$PythonCmd = $null
-$PythonArgs = @()
-
-if (Get-Command py -ErrorAction SilentlyContinue) {
-    $PythonCmd = "py"
-    $PythonArgs = @("-3")
-} elseif (Get-Command python -ErrorAction SilentlyContinue) {
-    $PythonCmd = "python"
-} else {
-    Write-Error "Python 3.10+ not found on PATH. Install it first: winget install -e --id Python.Python.3.12"
+# 1. Locate uv
+if (-not (Get-Command uv -ErrorAction SilentlyContinue)) {
+    Write-Error "uv not found on PATH. Install it first: winget install -e --id astral-sh.uv"
     exit 1
 }
 
-function Invoke-Python {
-    param([string[]]$Arguments)
-    & $PythonCmd @($PythonArgs + $Arguments)
-}
+$UvVer = & uv --version
+Write-Host "[1/5] $UvVer" -ForegroundColor Green
 
-$PyInfo = Invoke-Python @("-c", "import sys, struct; print(sys.version.split()[0], str(struct.calcsize('P')*8) + '-bit', '-', sys.executable)")
+# 2. Sync environment & build dependency group (includes PyInstaller)
+Write-Host "[2/5] Syncing uv environment (uv sync --group build)..." -ForegroundColor Yellow
+& uv sync --group build
 if ($LASTEXITCODE -ne 0) {
-    Write-Error "Failed to execute Python ($PythonCmd)."
+    Write-Error "uv sync failed."
     exit 1
 }
-Write-Host "[1/5] Python: $PyInfo" -ForegroundColor Green
 
-$PyBits = Invoke-Python @("-c", "import struct; print(struct.calcsize('P')*8)")
-
-# 2. Install / verify dependencies & PyInstaller
-Write-Host "[2/5] Installing/checking dependencies (requirements.txt + pyinstaller)..." -ForegroundColor Yellow
-Invoke-Python @("-m", "pip", "install", "--upgrade", "pip") | Out-Null
-Invoke-Python @("-m", "pip", "install", "-r", "requirements.txt", "pyinstaller")
+$PyInfo = & uv run python -c "import sys, struct; print(sys.version.split()[0], str(struct.calcsize('P')*8) + '-bit', '-', sys.executable)"
 if ($LASTEXITCODE -ne 0) {
-    Write-Error "Failed to install Python dependencies or PyInstaller."
+    Write-Error "Failed to execute Python via uv."
     exit 1
 }
+Write-Host "      Python: $PyInfo" -ForegroundColor Green
+
+$PyBits = & uv run python -c "import struct; print(struct.calcsize('P')*8)"
 
 # 3. Clean previous build artifacts if requested
 if ($Clean) {
@@ -99,7 +89,7 @@ if ($Clean) {
 
 # 4. Assemble PyInstaller arguments
 $PyInstallerArgs = @(
-    "-m", "PyInstaller",
+    "run", "--group", "build", "pyinstaller",
     "--noconfirm",
     "--name", $AppName,
     "--collect-all", "yt_dlp",
@@ -159,9 +149,9 @@ if ($BundleVlc) {
 
 $PyInstallerArgs += $EntryScript
 
-# 5. Run PyInstaller
-Write-Host "[5/5] Running PyInstaller..." -ForegroundColor Yellow
-Invoke-Python $PyInstallerArgs
+# 5. Run PyInstaller via uv
+Write-Host "[5/5] Running PyInstaller via uv..." -ForegroundColor Yellow
+& uv @PyInstallerArgs
 if ($LASTEXITCODE -ne 0) {
     Write-Error "PyInstaller build failed."
     exit 1
@@ -169,6 +159,19 @@ if ($LASTEXITCODE -ne 0) {
 
 Write-Host ""
 Write-Host "Build succeeded!" -ForegroundColor Green
+
+# Copy local assets/ beside the built executable if present
+$AssetsSrc = Join-Path $ProjectDir "assets"
+if (Test-Path $AssetsSrc) {
+    $AssetsDst = if ($OneDir) {
+        Join-Path $ProjectDir "dist\$AppName\assets"
+    } else {
+        Join-Path $ProjectDir "dist\assets"
+    }
+    Copy-Item -Recurse -Force $AssetsSrc $AssetsDst
+    Write-Host "Copied assets : $AssetsDst" -ForegroundColor DarkGray
+}
+
 if ($OneDir) {
     $OutExe = Join-Path $ProjectDir "dist\$AppName\$AppName.exe"
     Write-Host "Output folder : $(Join-Path $ProjectDir "dist\$AppName")" -ForegroundColor Cyan
