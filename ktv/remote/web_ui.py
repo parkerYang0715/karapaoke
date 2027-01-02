@@ -1,11 +1,11 @@
-"""Embedded mobile-first HTML5 web UI for phone song ordering and remote control."""
+"""Embedded mobile-first HTML5 web UI for phone song ordering and remote control (ZH / EN)."""
 
 MOBILE_HTML = r"""<!DOCTYPE html>
 <html lang="zh-Hant">
 <head>
 <meta charset="UTF-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
-<title>Karapaoke 手機點歌遙控器</title>
+<title>Karapaoke Remote</title>
 <style>
   :root {
     --bg: #0b1020;
@@ -44,7 +44,12 @@ MOBILE_HTML = r"""<!DOCTYPE html>
     gap: 8px;
     margin-bottom: 8px;
   }
-  .brand { font-weight: 700; font-size: 16px; }
+  .top-right {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+  }
+  .brand { font-weight: 700; font-size: 15.5px; }
   .badge {
     font-size: 11px;
     font-weight: 700;
@@ -53,9 +58,20 @@ MOBILE_HTML = r"""<!DOCTYPE html>
     background: rgba(56, 189, 248, 0.16);
     color: var(--cyan);
     border: 1px solid rgba(56, 189, 248, 0.35);
+    white-space: nowrap;
   }
   .badge.song { background: rgba(52, 211, 153, 0.16); color: var(--emerald); border-color: rgba(52, 211, 153, 0.4); }
   .badge.gap { background: rgba(251, 191, 36, 0.16); color: var(--amber); border-color: rgba(251, 191, 36, 0.4); }
+  .lang-btn {
+    font-size: 11.5px;
+    font-weight: 700;
+    padding: 4px 9px;
+    border-radius: 999px;
+    background: rgba(167, 139, 250, 0.16);
+    border: 1px solid rgba(167, 139, 250, 0.45);
+    color: #e9d5ff;
+    white-space: nowrap;
+  }
 
   .now-playing {
     font-size: 13.5px;
@@ -104,6 +120,11 @@ MOBILE_HTML = r"""<!DOCTYPE html>
     padding: 7px 10px;
     font-size: 12.5px;
     border-radius: 8px;
+  }
+  .btn-done {
+    background: rgba(52, 211, 153, 0.24) !important;
+    border-color: var(--emerald) !important;
+    color: #d1fae5 !important;
   }
   .vol-row {
     display: flex;
@@ -187,11 +208,6 @@ MOBILE_HTML = r"""<!DOCTYPE html>
     max-width: 90vw;
     text-align: center;
   }
-  .btn-done {
-    background: rgba(52, 211, 153, 0.24) !important;
-    border-color: var(--emerald) !important;
-    color: #d1fae5 !important;
-  }
   .modal-backdrop {
     position: fixed;
     inset: 0;
@@ -240,17 +256,20 @@ MOBILE_HTML = r"""<!DOCTYPE html>
 <body>
 <header>
   <div class="top-row">
-    <div class="brand">🎤 Karapaoke 遙控點歌</div>
-    <span class="badge" id="modeBadge">連線中...</span>
+    <div class="brand" id="brandTitle">🎤 Karapaoke 遙控點歌</div>
+    <div class="top-right">
+      <span class="badge" id="modeBadge">連線中...</span>
+      <button class="lang-btn" id="langBtn" onclick="toggleLang()">EN</button>
+    </div>
   </div>
   <div class="now-playing" id="nowPlaying">讀取狀態中...</div>
   <div class="ctrl-row">
     <button id="pauseBtn" onclick="sendCtrl('pause')">⏸ 暫停</button>
-    <button class="btn-cut" onclick="sendCtrl('skip')">⏭ 遠端卡歌</button>
-    <button onclick="sendCtrl('favorite')">★ 收藏</button>
+    <button class="btn-cut" id="skipBtn" onclick="sendCtrl('skip')">⏭ 遠端卡歌</button>
+    <button id="favBtn" onclick="sendCtrl('favorite')">★ 收藏</button>
   </div>
   <div class="vol-row">
-    <span>🔊 音量</span>
+    <span id="volLabel">🔊 音量</span>
     <input type="range" id="volSlider" min="0" max="100" value="80" oninput="onVolInput(this.value)" />
     <span id="volVal" style="min-width:30px; text-align:right;">80</span>
   </div>
@@ -263,13 +282,13 @@ MOBILE_HTML = r"""<!DOCTYPE html>
   </form>
 
   <div class="tabs">
-    <button class="tab active" data-tab="search" onclick="switchTab('search')">🔍 搜尋</button>
-    <button class="tab" data-tab="queue" onclick="switchTab('queue')">📋 待播 (<span id="qCount">0</span>)</button>
-    <button class="tab" data-tab="history" onclick="switchTab('history')">🕒 歷史</button>
-    <button class="tab" data-tab="favorites" onclick="switchTab('favorites')">★ 收藏</button>
+    <button class="tab active" data-tab="search" id="tabSearch" onclick="switchTab('search')">🔍 搜尋</button>
+    <button class="tab" data-tab="queue" id="tabQueue" onclick="switchTab('queue')">📋 待播 (<span id="qCount">0</span>)</button>
+    <button class="tab" data-tab="history" id="tabHistory" onclick="switchTab('history')">🕒 歷史</button>
+    <button class="tab" data-tab="favorites" id="tabFavorites" onclick="switchTab('favorites')">★ 收藏</button>
   </div>
 
-  <div id="view-search" class="list"><div class="empty">輸入歌名搜尋，或直接貼上 YouTube 連結點歌 🎶</div></div>
+  <div id="view-search" class="list"></div>
   <div id="view-queue" class="list" style="display:none;"></div>
   <div id="view-history" class="list" style="display:none;"></div>
   <div id="view-favorites" class="list" style="display:none;"></div>
@@ -282,16 +301,153 @@ MOBILE_HTML = r"""<!DOCTYPE html>
     <div class="modal-icon" id="modalIcon">✅</div>
     <div class="modal-title" id="modalTitle">點歌成功！</div>
     <div class="modal-song" id="modalSong"></div>
-    <button class="modal-btn" onclick="closeOrderModal()">知道了</button>
+    <button class="modal-btn" id="modalOkBtn" onclick="closeOrderModal()">知道了</button>
   </div>
 </div>
 
 <script>
+const I18N = {
+  zh: {
+    pageTitle: 'Karapaoke 手機點歌遙控器',
+    brand: '🎤 Karapaoke 遙控點歌',
+    langSwitch: 'EN',
+    connecting: '連線中...',
+    loadingState: '讀取狀態中...',
+    modeBg: '背景音樂',
+    modeSong: '唱歌中',
+    modeGap: '間奏過場',
+    nothingPlaying: '目前無播放',
+    pause: '⏸ 暫停',
+    resume: '▶ 繼續',
+    skip: '⏭ 遠端卡歌',
+    fav: '★ 收藏',
+    vol: '🔊 音量',
+    searchPlaceholder: '輸入歌名 或 貼上 YouTube 網址...',
+    searchBtn: '搜尋',
+    tabSearch: '🔍 搜尋',
+    tabQueue: '📋 待播',
+    tabHistory: '🕒 歷史',
+    tabFavorites: '★ 收藏',
+    searchHint: '輸入歌名搜尋，或直接貼上 YouTube 連結點歌 🎶',
+    searching: '搜尋 / 解析中...',
+    noResults: '找不到結果，換個關鍵字試試',
+    searchFailed: '搜尋失敗',
+    errorPrefix: '錯誤：',
+    emptyQueue: '目前沒有待播歌曲，快去點歌吧！',
+    emptyHistory: '尚無點歌歷史',
+    emptyFavorites: '尚無收藏歌曲',
+    btnQueue: '➕ 點歌',
+    btnReplay: '➕ 再唱一次',
+    btnInsert: '⚡ 插播',
+    btnRemove: '✕ 移除',
+    ordering: '點歌中...',
+    ordered: '✓ 已點歌',
+    inserted: '✓ 已插播',
+    orderSuccessTitle: '點歌成功！',
+    insertSuccessTitle: '插播成功！',
+    orderFailed: '點歌失敗',
+    modalOk: '知道了',
+    toastSkip: '⏭ 已卡歌',
+    toastPause: '⏯ 已切換暫停/繼續',
+    toastFav: '★ 已加入收藏',
+    toastRemove: '✕ 已移除歌曲',
+    toastMoveTop: '⚡ 已移至下一首',
+  },
+  en: {
+    pageTitle: 'Karapaoke Mobile Remote',
+    brand: '🎤 Karapaoke Remote',
+    langSwitch: '中文',
+    connecting: 'Connecting...',
+    loadingState: 'Loading...',
+    modeBg: 'BGM',
+    modeSong: 'Singing',
+    modeGap: 'Intermission',
+    nothingPlaying: 'Nothing playing',
+    pause: '⏸ Pause',
+    resume: '▶ Resume',
+    skip: '⏭ Skip Song',
+    fav: '★ Fav',
+    vol: '🔊 Vol',
+    searchPlaceholder: 'Search song or paste YouTube URL...',
+    searchBtn: 'Go',
+    tabSearch: '🔍 Search',
+    tabQueue: '📋 Queue',
+    tabHistory: '🕒 History',
+    tabFavorites: '★ Favs',
+    searchHint: 'Search a song or paste a YouTube link to queue 🎶',
+    searching: 'Searching / loading...',
+    noResults: 'No results found. Try another query.',
+    searchFailed: 'Search failed',
+    errorPrefix: 'Error: ',
+    emptyQueue: 'Queue is empty. Add a song to start singing!',
+    emptyHistory: 'No play history yet',
+    emptyFavorites: 'No favorite songs yet',
+    btnQueue: '➕ Queue',
+    btnReplay: '➕ Replay',
+    btnInsert: '⚡ Play Next',
+    btnRemove: '✕ Remove',
+    ordering: 'Adding...',
+    ordered: '✓ Queued',
+    inserted: '✓ Next!',
+    orderSuccessTitle: 'Added to Queue!',
+    insertSuccessTitle: 'Queued Next!',
+    orderFailed: 'Failed to queue song',
+    modalOk: 'OK',
+    toastSkip: '⏭ Skipped',
+    toastPause: '⏯ Toggled Pause/Resume',
+    toastFav: '★ Added to Favorites',
+    toastRemove: '✕ Removed from Queue',
+    toastMoveTop: '⚡ Moved to Next',
+  }
+};
+
+let lang = (() => {
+  try {
+    const saved = localStorage.getItem('karapaoke_lang');
+    if (saved === 'zh' || saved === 'en') return saved;
+  } catch (e) {}
+  return (navigator.language || '').toLowerCase().startsWith('zh') ? 'zh' : 'en';
+})();
+
 let activeTab = 'search';
 let state = { queue: [], history: [], favorites: [] };
 let searchResults = [];
+let hasSearched = false;
 let volDragging = false;
 let volTimer = null;
+
+function t(key) {
+  return (I18N[lang] && I18N[lang][key]) || I18N.zh[key] || key;
+}
+
+function toggleLang() {
+  lang = lang === 'zh' ? 'en' : 'zh';
+  try { localStorage.setItem('karapaoke_lang', lang); } catch (e) {}
+  applyLang();
+}
+
+function applyLang() {
+  document.documentElement.lang = lang === 'zh' ? 'zh-Hant' : 'en';
+  document.title = t('pageTitle');
+  document.getElementById('brandTitle').textContent = t('brand');
+  document.getElementById('langBtn').textContent = t('langSwitch');
+  document.getElementById('skipBtn').textContent = t('skip');
+  document.getElementById('favBtn').textContent = t('fav');
+  document.getElementById('volLabel').textContent = t('vol');
+  document.getElementById('q').placeholder = t('searchPlaceholder');
+  const sBtn = document.getElementById('searchBtn');
+  if (!sBtn.disabled) sBtn.textContent = t('searchBtn');
+  document.getElementById('tabSearch').textContent = t('tabSearch');
+  document.getElementById('tabQueue').innerHTML = `${t('tabQueue')} (<span id="qCount">${(state.queue || []).length}</span>)`;
+  document.getElementById('tabHistory').textContent = t('tabHistory');
+  document.getElementById('tabFavorites').textContent = t('tabFavorites');
+  document.getElementById('modalOkBtn').textContent = t('modalOk');
+  renderHeader();
+  renderSearch();
+  renderQueue();
+  renderHistory();
+  renderFavorites();
+}
 
 function esc(s) {
   return String(s || '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
@@ -323,11 +479,11 @@ function closeOrderModal() {
   clearTimeout(el._t);
   el.classList.remove('open');
 }
-function switchTab(t) {
-  activeTab = t;
-  document.querySelectorAll('.tab').forEach(b => b.classList.toggle('active', b.dataset.tab === t));
+function switchTab(tab) {
+  activeTab = tab;
+  document.querySelectorAll('.tab').forEach(b => b.classList.toggle('active', b.dataset.tab === tab));
   ['search', 'queue', 'history', 'favorites'].forEach(k => {
-    document.getElementById('view-' + k).style.display = k === t ? 'flex' : 'none';
+    document.getElementById('view-' + k).style.display = k === tab ? 'flex' : 'none';
   });
 }
 
@@ -345,13 +501,14 @@ async function fetchState() {
 
 function renderHeader() {
   const badge = document.getElementById('modeBadge');
-  const map = { bg: ['背景音樂', ''], song: ['唱歌中', 'song'], gap: ['間奏過場', 'gap'] };
-  const [txt, cls] = map[state.mode] || [state.mode, ''];
+  const map = { bg: [t('modeBg'), ''], song: [t('modeSong'), 'song'], gap: [t('modeGap'), 'gap'] };
+  const [txt, cls] = map[state.mode] || [t('connecting'), ''];
   badge.textContent = txt;
   badge.className = 'badge ' + cls;
-  document.getElementById('nowPlaying').textContent = state.now_playing || 'Nothing playing';
-  document.getElementById('pauseBtn').textContent = state.paused ? '▶ 繼續' : '⏸ 暫停';
-  document.getElementById('qCount').textContent = (state.queue || []).length;
+  document.getElementById('nowPlaying').textContent = state.now_playing || t('nothingPlaying');
+  document.getElementById('pauseBtn').textContent = state.paused ? t('resume') : t('pause');
+  const qEl = document.getElementById('qCount');
+  if (qEl) qEl.textContent = (state.queue || []).length;
   if (!volDragging && typeof state.volume === 'number') {
     document.getElementById('volSlider').value = state.volume;
     document.getElementById('volVal').textContent = state.volume;
@@ -360,8 +517,12 @@ function renderHeader() {
 
 function renderSearch() {
   const el = document.getElementById('view-search');
+  if (!hasSearched) {
+    el.innerHTML = `<div class="empty">${esc(t('searchHint'))}</div>`;
+    return;
+  }
   if (!searchResults.length) {
-    el.innerHTML = '<div class="empty">找不到結果，換個關鍵字試試</div>';
+    el.innerHTML = `<div class="empty">${esc(t('noResults'))}</div>`;
     return;
   }
   el.innerHTML = searchResults.map((r, i) => `
@@ -371,8 +532,8 @@ function renderSearch() {
         <div class="item-meta">${esc(r.channel || '')} · ${fmtDur(r.duration)}</div>
       </div>
       <div class="item-actions">
-        <button class="btn-sm btn-primary" onclick="enqueueFrom('search', ${i}, false, this)">➕ 點歌</button>
-        <button class="btn-sm btn-top" onclick="enqueueFrom('search', ${i}, true, this)">⚡ 插播</button>
+        <button class="btn-sm btn-primary" onclick="enqueueFrom('search', ${i}, false, this)">${esc(t('btnQueue'))}</button>
+        <button class="btn-sm btn-top" onclick="enqueueFrom('search', ${i}, true, this)">${esc(t('btnInsert'))}</button>
       </div>
     </div>
   `).join('');
@@ -382,7 +543,7 @@ function renderQueue() {
   const el = document.getElementById('view-queue');
   const q = state.queue || [];
   if (!q.length) {
-    el.innerHTML = '<div class="empty">目前沒有待播歌曲，快去點歌吧！</div>';
+    el.innerHTML = `<div class="empty">${esc(t('emptyQueue'))}</div>`;
     return;
   }
   el.innerHTML = q.map((s, i) => `
@@ -392,10 +553,10 @@ function renderQueue() {
         <div class="item-meta">${fmtDur(s.duration)}</div>
       </div>
       <div class="item-actions">
-        ${i > 0 ? `<button class="btn-sm btn-top" onclick="sendCtrl('move_top', ${i})">⚡ 插播</button>` : ''}
+        ${i > 0 ? `<button class="btn-sm btn-top" onclick="sendCtrl('move_top', ${i})">${esc(t('btnInsert'))}</button>` : ''}
         ${i > 0 ? `<button class="btn-sm" onclick="sendCtrl('move_up', ${i})">▲</button>` : ''}
         ${i < q.length - 1 ? `<button class="btn-sm" onclick="sendCtrl('move_down', ${i})">▼</button>` : ''}
-        <button class="btn-sm btn-cut" onclick="sendCtrl('remove', ${i})">✕ 移除</button>
+        <button class="btn-sm btn-cut" onclick="sendCtrl('remove', ${i})">${esc(t('btnRemove'))}</button>
       </div>
     </div>
   `).join('');
@@ -405,7 +566,7 @@ function renderHistory() {
   const el = document.getElementById('view-history');
   const list = state.history || [];
   if (!list.length) {
-    el.innerHTML = '<div class="empty">尚無點歌歷史</div>';
+    el.innerHTML = `<div class="empty">${esc(t('emptyHistory'))}</div>`;
     return;
   }
   el.innerHTML = list.map((s, i) => `
@@ -415,8 +576,8 @@ function renderHistory() {
         <div class="item-meta">${esc((s.played_at || '').replace('T', ' '))}</div>
       </div>
       <div class="item-actions">
-        <button class="btn-sm btn-primary" onclick="enqueueFrom('history', ${i}, false, this)">➕ 再唱一次</button>
-        <button class="btn-sm btn-top" onclick="enqueueFrom('history', ${i}, true, this)">⚡ 插播</button>
+        <button class="btn-sm btn-primary" onclick="enqueueFrom('history', ${i}, false, this)">${esc(t('btnReplay'))}</button>
+        <button class="btn-sm btn-top" onclick="enqueueFrom('history', ${i}, true, this)">${esc(t('btnInsert'))}</button>
       </div>
     </div>
   `).join('');
@@ -426,7 +587,7 @@ function renderFavorites() {
   const el = document.getElementById('view-favorites');
   const list = state.favorites || [];
   if (!list.length) {
-    el.innerHTML = '<div class="empty">尚無收藏歌曲</div>';
+    el.innerHTML = `<div class="empty">${esc(t('emptyFavorites'))}</div>`;
     return;
   }
   el.innerHTML = list.map((s, i) => `
@@ -436,8 +597,8 @@ function renderFavorites() {
         <div class="item-meta">${fmtDur(s.duration)}</div>
       </div>
       <div class="item-actions">
-        <button class="btn-sm btn-primary" onclick="enqueueFrom('favorites', ${i}, false, this)">➕ 點歌</button>
-        <button class="btn-sm btn-top" onclick="enqueueFrom('favorites', ${i}, true, this)">⚡ 插播</button>
+        <button class="btn-sm btn-primary" onclick="enqueueFrom('favorites', ${i}, false, this)">${esc(t('btnQueue'))}</button>
+        <button class="btn-sm btn-top" onclick="enqueueFrom('favorites', ${i}, true, this)">${esc(t('btnInsert'))}</button>
       </div>
     </div>
   `).join('');
@@ -450,12 +611,13 @@ async function doSearch(ev) {
   const btn = document.getElementById('searchBtn');
   btn.disabled = true;
   btn.textContent = '...';
+  hasSearched = true;
   switchTab('search');
-  document.getElementById('view-search').innerHTML = '<div class="empty">搜尋 / 解析中...</div>';
+  document.getElementById('view-search').innerHTML = `<div class="empty">${esc(t('searching'))}</div>`;
   try {
     const r = await fetch('/api/search?q=' + encodeURIComponent(q));
     const data = await r.json();
-    if (!r.ok) throw new Error(data.error || '搜尋失敗');
+    if (!r.ok) throw new Error(data.error || t('searchFailed'));
     searchResults = data.results || [];
     renderSearch();
     if (data.is_url && searchResults.length === 1) {
@@ -463,10 +625,10 @@ async function doSearch(ev) {
       document.getElementById('q').value = '';
     }
   } catch (e) {
-    document.getElementById('view-search').innerHTML = `<div class="empty">錯誤：${esc(e.message)}</div>`;
+    document.getElementById('view-search').innerHTML = `<div class="empty">${esc(t('errorPrefix') + e.message)}</div>`;
   } finally {
     btn.disabled = false;
-    btn.textContent = '搜尋';
+    btn.textContent = t('searchBtn');
   }
 }
 
@@ -481,7 +643,7 @@ async function enqueueSong(song, top, btnEl) {
   const origText = btnEl ? btnEl.textContent : '';
   if (btnEl) {
     btnEl.disabled = true;
-    btnEl.textContent = '點歌中...';
+    btnEl.textContent = t('ordering');
   }
   try {
     const r = await fetch('/api/enqueue', {
@@ -489,11 +651,11 @@ async function enqueueSong(song, top, btnEl) {
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ ...song, top: !!top }),
     });
-    if (!r.ok) throw new Error('點歌失敗');
-    showOrderModal(top ? '插播成功！' : '點歌成功！', song.title, top ? '⚡' : '✅');
+    if (!r.ok) throw new Error(t('orderFailed'));
+    showOrderModal(top ? t('insertSuccessTitle') : t('orderSuccessTitle'), song.title, top ? '⚡' : '✅');
     if (btnEl) {
       btnEl.classList.add('btn-done');
-      btnEl.textContent = top ? '✓ 已插播' : '✓ 已點歌';
+      btnEl.textContent = top ? t('inserted') : t('ordered');
       setTimeout(() => {
         btnEl.classList.remove('btn-done');
         btnEl.textContent = origText;
@@ -519,11 +681,11 @@ async function sendCtrl(action, value) {
     });
     if (r.ok) {
       const labels = {
-        skip: '⏭ 已卡歌',
-        pause: '⏯ 已切換暫停/繼續',
-        favorite: '★ 已加入收藏',
-        remove: '✕ 已移除歌曲',
-        move_top: '⚡ 已移至下一首',
+        skip: t('toastSkip'),
+        pause: t('toastPause'),
+        favorite: t('toastFav'),
+        remove: t('toastRemove'),
+        move_top: t('toastMoveTop'),
       };
       if (labels[action]) showToast(labels[action]);
       setTimeout(fetchState, 250);
@@ -541,6 +703,7 @@ function onVolInput(v) {
   }, 120);
 }
 
+applyLang();
 fetchState();
 setInterval(fetchState, 2000);
 </script>
