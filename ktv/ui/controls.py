@@ -137,8 +137,22 @@ class ControlsMixin:
 
     def _on_volume_change(self, val):
         vol = int(float(val))
+        self._muted = False
         self.player.audio_set_volume(vol)
         self.player.audio_set_mute(False)
+        if hasattr(self, "volume_pct_var"):
+            self.volume_pct_var.set(f"{vol}%")
+        if hasattr(self, "mute_btn"):
+            self.mute_btn.config(text="🔇" if vol == 0 else "🔊")
+
+    def _toggle_mute(self):
+        muted = not getattr(self, "_muted", False)
+        self._muted = muted
+        self.player.audio_set_mute(muted)
+        if not muted:
+            self.player.audio_set_volume(self.volume_var.get())
+        if hasattr(self, "mute_btn"):
+            self.mute_btn.config(text="🔇" if muted else "🔊")
 
     def _update_pitch_ui(self):
         if hasattr(self, "pitch_var"):

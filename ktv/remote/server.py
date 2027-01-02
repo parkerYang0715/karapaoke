@@ -228,21 +228,26 @@ class RemoteServerMixin:
         win = tk.Toplevel(self.root)
         win.title("📱 手機點歌 / 遠端卡歌")
         win.resizable(False, False)
+        win.configure(bg="#131b31")
         win.transient(self.root)
 
-        frame = ttk.Frame(win, padding=16)
+        frame = ttk.Frame(win, style="Card.TFrame", padding=18)
         frame.pack(fill=tk.BOTH, expand=True)
 
         url = getattr(self, "_remote_url", "")
         if not url:
-            ttk.Label(frame, text="手機點歌伺服器未啟動（請檢查 ktv_settings.py）").pack(pady=10)
+            ttk.Label(
+                frame,
+                text="手機點歌伺服器未啟動（請檢查 ktv_settings.py）",
+                style="Card.TLabel",
+            ).pack(pady=10)
             return
 
         ttk.Label(
             frame,
             text="用手機掃描 QR Code 即可點歌與遠端卡歌",
-            font=("Segoe UI", 11, "bold"),
-        ).pack(pady=(0, 10))
+            style="Title.TLabel",
+        ).pack(pady=(0, 12))
 
         # Render QR Code onto tk.Canvas using segno (pure Python, no Pillow needed)
         try:
@@ -265,10 +270,14 @@ class RemoteServerMixin:
                             x0, y0, x0 + scale, y0 + scale, fill="black", outline=""
                         )
         except Exception:
-            ttk.Label(frame, text="(未安裝 segno，請直接輸入下方網址)").pack(pady=6)
+            ttk.Label(
+                frame,
+                text="(未安裝 segno，請直接輸入下方網址)",
+                style="Muted.TLabel",
+            ).pack(pady=6)
 
-        url_row = ttk.Frame(frame)
-        url_row.pack(fill=tk.X, pady=(0, 8))
+        url_row = ttk.Frame(frame, style="Card.TFrame")
+        url_row.pack(fill=tk.X, pady=(0, 10))
         url_entry = ttk.Entry(url_row, width=32)
         url_entry.insert(0, url)
         url_entry.config(state="readonly")
@@ -280,12 +289,12 @@ class RemoteServerMixin:
             copy_btn.config(text="已複製!")
             win.after(1500, lambda: copy_btn.config(text="複製網址") if win.winfo_exists() else None)
 
-        copy_btn = ttk.Button(url_row, text="複製網址", command=copy_url)
+        copy_btn = ttk.Button(url_row, text="複製網址", style="Primary.TButton", command=copy_url)
         copy_btn.pack(side=tk.RIGHT)
 
         ttk.Label(
             frame,
             text="※ 請確認手機與電腦連在同一個 Wi-Fi\n若手機打不開，請於 Windows 防火牆允許此程式通過私人網路",
-            font=("Segoe UI", 9),
+            style="Muted.TLabel",
             justify=tk.CENTER,
         ).pack()
