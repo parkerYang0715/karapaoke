@@ -67,16 +67,26 @@ BUFFER_SECONDS = NETWORK_CACHING_MS // 1000
 SONG_RETRIES = 2
 SONG_RETRY_DELAY_MS = 1500
 MAX_RETRIES = SONG_RETRIES
+# A song that never reaches Playing is retried, not left stuck:
+# extraction gets SONG_EXTRACT_TIMEOUT_S, VLC Opening/Buffering
+# then gets SONG_START_TIMEOUT_S.
+SONG_EXTRACT_TIMEOUT_S = 45
+SONG_START_TIMEOUT_S = 20
+EXTRACT_DEADLINE_S = 40  # cap total yt-dlp client attempts per stream
+NEXT_SONG_WAIT_S = 30  # gap/BGM keeps running this long for next song
 STREAM_CACHE_TTL_S = 1800  # how long a fetched play link is reused
 HISTORY_MAX = 100
 # Prefer H.264 (avc1) for VLC compatibility; fall back to any codec.
 # Prefer a combined audio+video stream: separate video + input-slave
 # audio can play silently in VLC. Fall back to split streams.
 # Combined audio+video H.264 first (split video + input-slave audio can
-# play silently, and some clients' video-only URLs 403 in VLC).
+# stall silently, and some clients' video-only URLs 403 in VLC);
+# taller combined still beats split, capped 1080p for software decode.
 FORMAT_SELECTOR = (
     "best[vcodec^=avc1][height<=720][acodec!=none]/"
-    "best[height<=720][acodec!=none]"
+    "best[height<=720][acodec!=none]/"
+    "best[vcodec^=avc1][height<=1080][acodec!=none]/"
+    "best[height<=1080][acodec!=none]"
 )
 FORMAT_SELECTOR_SPLIT = (
     "bv*[height<=720][vcodec^=avc1]+ba[ext=m4a]/bv*[height<=720][vcodec^=avc1]+ba"
@@ -96,10 +106,12 @@ YT_CLIENT_ATTEMPTS = [
     (["ios"], FORMAT_SELECTOR),
     (["android"], FORMAT_SELECTOR),
     (["android_vr"], FORMAT_SELECTOR),
+    (None, FORMAT_SELECTOR),
+    # Split video + input-slave audio only as a last resort: its
+    # audio can stall silently while the video keeps playing.
     (["web"], FORMAT_SELECTOR_SPLIT),
     (["android_vr"], FORMAT_SELECTOR_SPLIT),
     (None, FORMAT_SELECTOR_SPLIT),
-    (None, FORMAT_SELECTOR),
 ]
 VLC_USER_AGENT = "VLC/3.0.20 LibVLC/3.0.20"
 # --avcodec-hw=none: software decoding; several players at once can

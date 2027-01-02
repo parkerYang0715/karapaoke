@@ -6,6 +6,7 @@ UI thread (karaoke.py wraps them in daemon threads).
 
 import os
 import struct
+import time
 import urllib.request
 
 import yt_dlp
@@ -96,13 +97,14 @@ def search_youtube(query: str, count: int = 10) -> list[dict]:
     return results
 
 
-def _url_opens(url: str) -> bool:
+def _url_opens(url: str, timeout: float = 10) -> bool:
     """True if VLC could open this stream URL (Range probe, VLC UA).
 
     Some YouTube clients (e.g. VISIONOS itag 136) hand out URLs that
     return HTTP 403 to VLC — reject those and try the next client.
+    A 200/206 alone is not enough: consent/error pages are HTML.
     """
-    if not url:
+    if not url or timeout <= 0:
         return False
     # Probe exactly as VLC fetches: open-ended Range. A bounded
     # bytes=0-1023 probe passes android_vr itag-18 URLs that then
@@ -111,8 +113,18 @@ def _url_opens(url: str) -> bool:
         url, headers={"Range": "bytes=0-",
                       "User-Agent": cfg.VLC_USER_AGENT})
     try:
-        with urllib.request.urlopen(req, timeout=10) as resp:
-            return resp.status in (200, 206) and bool(resp.read(65536))
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            if resp.status not in (200, 206):
+                return False
+            ctype = (resp.headers.get("Content-Type") or "").lower()
+            if "text/html" in ctype or "application/xhtml" in ctype:
+                return False
+            head = resp.read(65536)
+            if not head:
+                return False
+            sniff = head[:512].lstrip().lower()
+            return not (sniff.startswith(b"<!doctype")
+                        or sniff.startswith(b"<html"))
     except Exception:
         return False
 
@@ -124,14 +136,27 @@ def extract_stream(url: str) -> tuple[str, str | None, str]:
     tries cfg.YT_CLIENT_ATTEMPTS in order — combined audio+video
     clients first, avoiding VISIONOS URLs that 403 in VLC — and
     validates each candidate URL before returning it.
+
+    Combined audio+video attempts all run before split input-slave
+    ones (see YT_CLIENT_ATTEMPTS). Total time is capped at
+    EXTRACT_DEADLINE_S so a string of slow clients cannot hang a
+    song load (or a prefetch) forever; the cap is checked between
+    attempts and bounds each probe/socket timeout.
     """
     last_exc = None
+    deadline = time.monotonic() + cfg.EXTRACT_DEADLINE_S
     for clients, fmt in cfg.YT_CLIENT_ATTEMPTS:
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            last_exc = TimeoutError(
+                f"extraction exceeded {cfg.EXTRACT_DEADLINE_S}s")
+            break
         opts = {
             **_QUIET,
             # Prefer H.264 video: AV1 can fail to decode on some graphics chips when several videos are open
             "format": fmt,
             "http_headers": {"User-Agent": cfg.VLC_USER_AGENT},
+            "socket_timeout": max(1, min(10, remaining)),
         }
         if clients:
             opts["extractor_args"] = {"youtube": {"player_client": clients}}
@@ -152,8 +177,9 @@ def extract_stream(url: str) -> tuple[str, str | None, str]:
         else:
             video_url = info.get("url")
 
-        if video_url and _url_opens(video_url) and \
-                (not audio_url or _url_opens(audio_url)):
+        probe_timeout = max(0.0, min(10.0, deadline - time.monotonic()))
+        if video_url and _url_opens(video_url, probe_timeout) and \
+                (not audio_url or _url_opens(audio_url, probe_timeout)):
             return video_url, audio_url, info.get("title") or "Background music"
         last_exc = RuntimeError(f"Stream URL rejected (403?) via {clients}")
     raise RuntimeError(f"Could not extract a playable stream URL: {last_exc}")
