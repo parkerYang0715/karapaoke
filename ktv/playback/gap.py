@@ -279,7 +279,8 @@ class GapMixin:
             self._prefetch_queue_next()
         with self._stream_lock:
             failed = head["url"] in self._stream_failed
-            pending = head["url"] in self._stream_inflight
+            pending = (head["url"] in self._stream_inflight) \
+                or (head["url"] in self._downloading)
         if self._stream_ready(head["url"]) or (failed and not pending) \
                 or time.monotonic() >= self._gap_wait_deadline:
             # Ready, or give up waiting: the normal load path (with

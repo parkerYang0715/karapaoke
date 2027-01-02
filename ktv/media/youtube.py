@@ -216,6 +216,7 @@ def download_song(url: str, dest_dir: str, file_stem: str) -> str:
     has_ffmpeg = bool(shutil.which("ffmpeg"))
     opts = {
         **_QUIET,
+        "skip_download": False,
         "noplaylist": True,
         "outtmpl": os.path.join(dest_dir, f"{file_stem}.%(ext)s"),
         "http_headers": {"User-Agent": cfg.VLC_USER_AGENT},

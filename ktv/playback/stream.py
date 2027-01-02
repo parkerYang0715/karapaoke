@@ -133,6 +133,13 @@ class StreamMixin:
         cached = self._file_cache.get(url)
         if cached and os.path.isfile(cached):
             return
+        failed_set = getattr(self, "_download_failed", None)
+        if failed_set is None:
+            failed_set = set()
+            self._download_failed = failed_set
+        if url in failed_set:
+            self._prefetch(url)  # fall back to stream prefetch if download failed once
+            return
         if url in self._downloading:
             return
         self._downloading.add(url)
@@ -143,7 +150,9 @@ class StreamMixin:
                 path = download_song(url, self._cache_dir, file_stem)
                 self._file_cache[url] = path
             except Exception as exc:
-                self.log.warning("Pre-download failed (will stream instead): %s", exc)
+                self.log.warning("Pre-download failed (falling back to stream): %s", exc)
+                failed_set.add(url)
+                self._prefetch(url)
             finally:
                 self._downloading.discard(url)
 
